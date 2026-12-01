@@ -26,7 +26,8 @@ function setup() {
     paymentCurrentPage: 1, LIST_PAGE_SIZE: 20, adminPaymentDataRefreshTimer: null,
     window: { setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; } }, clearTimeout: id => timers.delete(id),
     safeRun: fn => { try { return fn(); } catch (_) { return undefined; } }, getFilteredPaymentsForTable: () => [], getScopedPaymentBundles: () => [],
-    isQuotaOptimizedLoadingEnabled: () => false,
+    isQuotaOptimizedLoadingEnabled: () => false, isScopedPaymentReviewVisible: () => false,
+    getTuitionNoticeMonth: payment => payment.month || payment.paymentMonth || payment.billingMonth,
     getDashboardScopedPayments: () => c.payments, getDashboardScopedPaymentBundles: () => [],
     getPaymentDisplayStatus: p => p.status, getPaymentBundleDisplayStatus: p => p.status,
     getPaymentDashboardAmountTotals: () => ({ scope: {}, paidAmount: c.payments.filter(p => p.status === 'ชำระแล้ว').reduce((n,p) => n+p.amount,0), expectedAmount: c.payments.reduce((n,p) => n+p.amount,0) }),
@@ -248,6 +249,8 @@ test('payment adjustment commits payment, month override, and audit log in one a
       }
     },
     receipts: [], activityLogs: [],
+    studentDataSessionVersion: 1,
+    refreshStaffActivityLogAfterWrite() {},
     buildFirebasePayload(item, id) { return Object.assign({}, item, { firebaseDocId: id, deleted: false }); },
     createFirebaseDocId: () => 'log1',
     findReceiptLinkedToPayment: () => null,
@@ -270,7 +273,7 @@ test('payment adjustment commits payment, month override, and audit log in one a
   assert.equal(monthItem.studentPrices.S001, 1200);
   assert.match(writes[2].data.detail, /1500 บาท → 1200 บาท/);
   assert.match(writes[2].data.detail, /เหตุผล: แก้ยอด/);
-  assert.equal(c.activityLogs.length, 1);
+  assert.equal(c.activityLogs.length, 0);
 });
 
 test('approved payment batch updates a linked receipt without changing its status or number', async () => {
@@ -283,6 +286,8 @@ test('approved payment batch updates a linked receipt without changing its statu
       collection(name) { return { doc(id) { return { name, id }; } }; },
       batch() { return { set(ref, data, options) { writes.push({ ref, data, options }); }, async commit() {} }; }
     },
+    studentDataSessionVersion: 1,
+    refreshStaffActivityLogAfterWrite() {},
     buildFirebasePayload(item, id) { return Object.assign({}, item, { firebaseDocId: id, deleted: false }); },
     createFirebaseDocId: () => 'log1',
     getPaymentMonthItem: () => null,
@@ -311,6 +316,8 @@ test('failed atomic adjustment leaves month, receipt, and audit collections unch
       collection(name) { return { doc(id) { return { name, id }; } }; },
       batch() { return { set() {}, async commit() { throw new Error('batch failed'); } }; }
     },
+    studentDataSessionVersion: 1,
+    refreshStaffActivityLogAfterWrite() {},
     buildFirebasePayload(item, id) { return Object.assign({}, item, { firebaseDocId: id, deleted: false }); },
     createFirebaseDocId: () => 'log1',
     getPaymentMonthItem: () => monthItem,
@@ -358,6 +365,7 @@ test('paid standalone rows show edit amount while active bundle rows stay locked
   };
   vm.createContext(c); installStudentDisplayHelpers(c);
   vm.runInContext(source('getPaymentInstallmentSatang'), c);
+  vm.runInContext(source('findPaymentByAnyId'), c);
   vm.runInContext(source('paymentActionButtons'), c);
   assert.match(c.paymentActionButtons('ชำระแล้ว', 'p1'), /editPaymentAmountDiscount/);
   c.getPaymentBundleForPayment = () => ({ id: 'b1', status: 'ชำระแล้ว' });
@@ -442,14 +450,15 @@ test('cancelled payments are removed from active finance lists and expected tota
     ],
     getPaymentDashboardFilterScope: () => ({ month: 'ทั้งหมด', location: 'ทั้งหมด', grade: 'ทั้งหมด', status: 'ทั้งหมด', keyword: '' }),
     paymentMatchesDashboardScope: () => true,
-    getPaymentFinalAmount: payment => payment.amount
+    getPaymentFinalAmount: payment => payment.amount, getPaymentReceivedAmount: () => 0,
+    getPaymentDisplayStatus: payment => payment.status, getPaymentBalanceSatang: payment => payment.amount * 100
   };
   vm.createContext(c); installStudentDisplayHelpers(c);
   vm.runInContext(source('isCoursePaymentCancelled'), c);
   vm.runInContext(source('getDashboardScopedPayments'), c);
-  vm.runInContext(source('getExpectedMonthlyIncome'), c);
+  for (const name of ['getFinanceExpectedAmount','getFinanceSummaryTotals']) vm.runInContext(source(name), c);
   assert.deepEqual(Array.from(c.getDashboardScopedPayments(true), payment => payment.id), ['active']);
-  assert.equal(c.getExpectedMonthlyIncome('ตุลาคม 2569'), 3000);
+  assert.equal(c.getFinanceSummaryTotals(c.payments, []).expected, 3000);
 });
 
 test('payment export includes nickname and only the currently filtered rows', async () => {
@@ -460,6 +469,7 @@ test('payment export includes nickname and only the currently filtered rows', as
       { id: 'p2', student: 'สมหญิง', studentId: 's2', course: 'Science', month: 'กันยายน 2569', amount: 1500 },
       { id: 'hidden', student: 'ไม่ควรถูกส่งออก', course: 'English', month: 'สิงหาคม 2569', amount: 900 }
     ],
+    isScopedPaymentReviewVisible: () => false, getTuitionNoticeMonth: payment => payment.month,
     getFilteredPaymentsForTable: () => c.payments.filter(payment => payment.id !== 'hidden'),
     getPaymentStudentRecord: payment => payment.id === 'p2' ? { id: 's2', name: 'สมหญิง', nickname: 'หญิง' } : null,
     loadStudentDisplayRecords: async () => false,
@@ -485,6 +495,7 @@ function setupTuitionNotices() {
     students,
     payments: [],
     systemSettings: { instituteName: 'IDEA CLUB', phone: '0812345678' },
+    isScopedPaymentReviewVisible: () => false, getTuitionNoticeMonth: payment => payment.month,
     getFilteredPaymentsForTable: () => c.payments,
     getPaymentDisplayStatus: payment => payment.status || 'รอชำระเงิน',
     isCoursePaymentCancelled: payment => payment.status === 'ยกเลิก',
@@ -521,7 +532,7 @@ function setupTuitionNotices() {
   for (const name of ['getPaymentFinalAmount', 'getPaymentInstallmentSatang', 'getPaymentBalanceSatang', 'getPaymentPayableAmount', 'getPaymentReceivedAmount',
     'canRecordPaymentInstallment', 'canRecordTuitionNoticeInstallment', 'getTuitionNoticeBundleRecords', 'getTuitionNoticeMonth', 'parsePaymentInstallmentSatang', 'recordPaymentInstallment', 'commitPaymentInstallments',
     'preparePaymentInstallment', 'allocateTuitionNoticeInstallment', 'tuitionNoticeTotalInstallmentButton', 'paymentInstallmentHistoryHtml',
-    'getMonthlyIncome', 'getTuitionNoticeIdentityKeys','isTuitionNoticePrintablePayment','buildTuitionNoticeStudentRows',
+    'getFinanceExpectedAmount', 'getFinanceSummaryTotals', 'getTuitionNoticeIdentityKeys','isTuitionNoticePrintablePayment','buildTuitionNoticeStudentRows',
     'getTuitionNoticeRowCenters','getTuitionNoticeRowMonths','tuitionNoticeDetailRowsHtml','buildTuitionNoticeGroups',
     'getTuitionNoticePreviewSummary','tuitionNoticeHtml']) {
     vm.runInContext(source(name), c);
@@ -684,11 +695,11 @@ test('installment balance is shared by notice details, exports and finance incom
   const [first, second] = c.buildTuitionNoticeGroups(c.payments);
   assert.deepEqual([first.totalAmount, second.totalAmount].sort(), [1999.75, 3000]);
   assert.match(c.tuitionNoticeHtml(first.totalAmount === 1999.75 ? first : second), /1,999\.75 บาท/);
-  assert.equal(c.getMonthlyIncome(payment.month), 1000.25);
+  assert.equal(c.getFinanceSummaryTotals(c.payments, []).income, 1000.25);
   payment.status = 'ชำระแล้ว';
   payment.installmentReceivedSatang = 300000;
   assert.equal(c.getPaymentPayableAmount(payment), 0);
-  assert.equal(c.getMonthlyIncome(payment.month), 3000);
+  assert.equal(c.getFinanceSummaryTotals(c.payments, []).income, 3000);
   assert.equal(c.buildTuitionNoticeGroups(c.payments).length, 1);
 });
 
@@ -960,20 +971,24 @@ test('scoped tuition notices keep legacy month fields, bills without a month and
 
 test('late tuition notice loads and failed refreshes cannot enable exports for the wrong scope', async () => {
   const c = setupTuitionNotices();
-  let month = 'ตุลาคม 2569';
+  let month = '';
   const reads = [];
   const alerts = [];
   Object.assign(c, {
     firebaseReady: true, firebaseUser: { uid: 'finance' }, studentDataSessionVersion: 1, db: {},
-    isCurrentStudentSession: () => false, isQuotaOptimizedLoadingEnabled: () => true,
+    isCurrentStudentSession: () => false, isStaffTabVisible: () => true, isQuotaOptimizedLoadingEnabled: () => true,
     getTuitionNoticeFilterScope: () => ({ month }),
     getElement: () => null, renderTuitionNoticeStudentTable() {}, renderTuitionNoticeMonthFilter() {},
     applyPaymentRepairsSync() {}, loadStudentDisplayRecords: async () => true, readTuitionNoticeBundles: async () => [],
+    readTuitionNoticeReceipts: async () => [],
     readTuitionNoticePayments: label => new Promise((resolve, reject) => reads.push({ label, resolve, reject })),
     alert: message => alerts.push(message), console: { warn() {} }
   });
   vm.runInContext(html.match(/^    let tuitionNoticeScope = .*;$/m)[0], c);
   for (const name of ['loadTuitionNoticeScope', 'setTuitionNoticeScopeStatus', 'tuitionNoticeScopeReady']) vm.runInContext(source(name), c);
+  await c.loadTuitionNoticeScope(false);
+  assert.equal(reads.length, 0);
+  month = 'ตุลาคม 2569';
   const older = c.loadTuitionNoticeScope(false);
   month = 'พฤศจิกายน 2569';
   const selected = c.loadTuitionNoticeScope(false);
@@ -990,6 +1005,10 @@ test('late tuition notice loads and failed refreshes cannot enable exports for t
   await refresh;
   assert.equal(c.tuitionNoticeScopeReady(), false);
   assert.equal(vm.runInContext('tuitionNoticeScope.cache.get(tuitionNoticeScope.selected).payments.length', c), 1);
+  month = 'ตุลาคม 2569';
+  await c.loadTuitionNoticeScope(false);
+  assert.equal(reads.length, 3);
+  assert.equal(c.tuitionNoticeScopeReady(), true);
   assert.equal(alerts.length, 2);
 });
 
@@ -1160,4 +1179,360 @@ test('payment details fallback reads the correct cells after the sequence column
   assert.equal(data.student,'Name'); assert.equal(data.course,'Course');
   assert.equal(data.month,'11/2569'); assert.equal(data.amount,'900');
   assert.equal(data.slip,'Slip'); assert.equal(data.status,'รอชำระเงิน');
+});
+
+test('selected-month totals exclude published receipts linked by legacy ID or month without reassigning another bill',async()=>{
+  const c=setupTuitionNotices();
+  const month='พฤศจิกายน 2569';
+  const base={studentId:'s1',courseId:'course-1',status:'ค้างชำระ',center:'IDEA CLUB ศูนย์ นครสวรรค์'};
+  const bills=[
+    {...base,id:'200',firebaseDocId:'fb200',month,amount:900},
+    {...base,id:'legacy',firebaseDocId:'fbLegacy',courseId:'course-2',billingMonth:month,amount:600},
+    {...base,id:'unpaid',firebaseDocId:'fbUnpaid',courseId:'course-3',month,amount:300},
+    {...base,id:'partial',firebaseDocId:'fbPartial',courseId:'course-4',month,amount:500,installmentReceivedSatang:10000},
+  ];
+  const receipts=[
+    {id:'direct',paymentId:200,status:'published'},
+    {id:'old',studentId:'s1',courseId:'course-2',month,status:'issued'},
+    {id:'other',paymentId:'other-bill',studentId:'s1',courseId:'course-3',month,status:'published'},
+    {id:'draft',paymentId:'unpaid',month,status:'draft'},
+    {id:'part',paymentId:'fbPartial',status:'published'},
+  ];
+  const queries=[];
+  c.db={collection(name) {
+    assert.equal(name,'receipts');
+    return {where(field,op,values) {
+      assert.equal(op,'in');
+      queries.push(field);
+      return {async get(options) {
+        assert.equal(options.source,'server');
+        return {docs:receipts.filter(row=>values.includes(row[field])).map(row=>({id:row.id,data:()=>row}))};
+      }};
+    }};
+  }};
+  c.firebaseSnapshotItems=snapshot=>snapshot.docs.map(doc=>({...doc.data(),firebaseDocId:doc.id}));
+  c.isApprovedPaymentNeedingStudentRepair=()=>false;
+  c.receipts=[{id:'stale-global',paymentId:'fbUnpaid',status:'published'}];
+  for(const name of ['readTuitionNoticeReceipts','findPaymentForReceiptAnyStatus','applyPaymentRepairsSync','normalizeReceiptStatus']) {
+    vm.runInContext(source(name),c);
+  }
+  const linked=await c.readTuitionNoticeReceipts(bills,()=>true);
+  assert.deepEqual(queries,['paymentId','month']);
+  assert.equal(linked.length,5);
+  c.applyPaymentRepairsSync(bills,linked);
+  assert.deepEqual(bills.map(bill=>bill.status),['ชำระแล้ว','ชำระแล้ว','ค้างชำระ','ค้างชำระ']);
+  assert.equal(c.buildTuitionNoticeStudentRows(bills.filter(bill=>bill.status==='ค้างชำระ'))[0].totalAmount,700);
+});
+
+test('receipt month reads preserve receipts with legacy links and reserve unassigned receipts for all months', async () => {
+  const month = 'พฤศจิกายน 2569';
+  const otherMonth = 'ตุลาคม 2569';
+  const datasets = {
+    receipts: [
+      { key: 'r-current', month, paymentId: 'mismatch' },
+      { key: 'r-legacy', month: '-', paymentId: 123 },
+      { key: 'r-wrong', month: otherMonth, paymentId: 123 },
+      { key: 'r-legacy-month', paymentMonth: month, amount: '100' },
+      { key: 'r-unknown', amount: '450' },
+      { key: 'r-deleted', month, deleted: true }
+    ],
+    payments: [
+      { key: 'p-legacy', id: '123', studentSelectedMonth: month, amount: 1500 },
+      { key: 'mismatch', month: otherMonth, amount: 200 },
+      { key: 'p-unrelated', month: otherMonth, amount: 9000 }
+    ]
+  };
+  const reads = [];
+  function query(name, field, op, value) {
+    return {
+      where(key, operator, expected) { return query(name, key, operator, expected); },
+      async get(options) {
+        assert.equal(options.source, 'server');
+        reads.push({ name, field, op });
+        return { docs: datasets[name].filter(row => {
+          if (!field) return true;
+          const data = field === '__name__' ? row.key : row[field];
+          return op === 'in' ? value.includes(data) : data === value;
+        }).map(({key, ...row}) => ({id:key, data:()=>row})) };
+      }
+    };
+  }
+  const c = { db: { collection: name => query(name) }, firebase: { firestore: {FieldPath: {documentId:()=> '__name__'}} } };
+  vm.createContext(c);
+  for (const name of ['getStoredReceiptMonth', 'getLinkedReceiptPaymentMonth', 'getReceiptPaymentKeys', 'readReceiptQueryRows', 'buildReceiptInQueries', 'readAdminReceiptMonth']) {
+    vm.runInContext(source(name), c);
+  }
+  const monthly = await c.readAdminReceiptMonth(month, () => true);
+  assert.deepEqual(Array.from(monthly, row => row.receipt.firebaseDocId).sort(), ['r-current', 'r-legacy', 'r-legacy-month']);
+  assert.equal(monthly.find(row => row.receipt.firebaseDocId === 'r-legacy').payment.amount, 1500);
+  assert.equal(monthly.find(row => row.receipt.firebaseDocId === 'r-current').payment.amount, 200);
+  assert.ok(reads.every(read => read.field));
+  reads.length = 0;
+  const complete = await c.readAdminReceiptMonth('ทั้งหมด', () => true);
+  assert.equal(complete.length, 5);
+  assert.equal(complete.find(row => row.receipt.firebaseDocId === 'r-unknown').payment, null);
+  assert.deepEqual(reads.filter(read => !read.field).map(read => read.name), ['receipts']);
+});
+
+test('receipt scope waits for selection and caches each month without publishing late responses', async () => {
+  let month = '', selectedRow;
+  const reads = [];
+  const status = {};
+  const c = {
+    canUseAdminTabOperation:()=>true, firebaseReady:true, db:{}, firebaseUser:{uid:'finance'}, studentDataSessionVersion:1,
+    isCurrentStudentSession:()=>false, isStaffTabVisible:()=>true, isQuotaOptimizedLoadingEnabled:()=>true,
+    getAdminReceiptSelectedMonth:()=>month, getElement:()=>status, renderReceiptMonthFilter(){},
+    renderAdminReceipts(){selectedRow=vm.runInContext('adminReceiptScope.cache.get(getAdminReceiptSelectedMonth())?.rows[0]',c);},
+    readAdminReceiptMonth: label=>new Promise(resolve=>reads.push({label,resolve})),
+    loadStudentDisplayRecords:async()=>true, getReceiptMonth:receipt=>receipt.month,
+    firestoreQuotaBlocked:false, markFirestoreQuotaExceeded(){}, console:{warn(){}}
+  };
+  vm.createContext(c);
+  vm.runInContext(html.match(/^    let adminReceiptScope = .*;$/m)[0], c);
+  vm.runInContext(source('loadAdminReceiptScope'), c);
+  await c.loadAdminReceiptScope(false);
+  assert.equal(reads.length,0);
+  month='ตุลาคม 2569';
+  const old=c.loadAdminReceiptScope(false);
+  month='พฤศจิกายน 2569';
+  const current=c.loadAdminReceiptScope(false);
+  await Promise.resolve();
+  reads[1].resolve([{receipt:{firebaseDocId:'new',month},payment:null}]);
+  await current;
+  reads[0].resolve([{receipt:{firebaseDocId:'old',month:reads[0].label},payment:null}]);
+  await old;
+  assert.equal(selectedRow.firebaseDocId,'new');
+  month='ตุลาคม 2569';
+  await c.loadAdminReceiptScope(false);
+  assert.equal(selectedRow.firebaseDocId,'old');
+  assert.equal(reads.length,2);
+});
+
+test('scope receipt status changes target the document ID and reject a concurrent cancellation', async () => {
+  const receipt={id:'legacy-id',firebaseDocId:'actual-doc',status:'draft'};
+  const writes=[], alerts=[];
+  let serverStatus='cancelled';
+  const c={
+    findReceiptForUi:()=>receipt,
+    hasPermission:()=>true, firebaseUser:{uid:'finance'}, studentDataSessionVersion:1, receipts:[],
+    normalizeReceiptStatus:status=>status, buildFirebasePayload:(patch,id)=>({...patch,firebaseDocId:id,deleted:false}),
+    renderAdminReceipts(){}, openReceiptDetail(){}, markFirestoreQuotaExceeded(){}, alert:message=>alerts.push(message),
+    db:{collection:()=>({doc:id=>({id})}), async runTransaction(handler){
+      await handler({get:async()=>({exists:true,data:()=>({status:serverStatus})}),update:(ref,patch)=>writes.push({ref,patch})});
+    }}
+  };
+  vm.createContext(c);
+  vm.runInContext(html.match(/^    let adminReceiptScope = .*;$/m)[0], c);
+  c.receipt=receipt;
+  vm.runInContext("adminReceiptScope.cache.set('เดือน', { rows: [receipt] });",c);
+  vm.runInContext(source('updateScopedAdminReceipt'),c);
+  await c.updateScopedAdminReceipt('actual-doc','published');
+  assert.equal(writes.length,0);
+  assert.match(alerts[0],/ยกเลิก/);
+  serverStatus='draft';
+  await c.updateScopedAdminReceipt('actual-doc','published');
+  assert.equal(writes[0].ref.id,'actual-doc');
+  assert.equal(writes[0].patch.status,'published');
+  assert.equal('deleted' in writes[0].patch,false);
+  assert.equal(receipt.status,'published');
+});
+
+test('payment review performs no reads until a month is selected and does not replace global payment data',async()=>{
+  let month='', shown='';
+  const reads=[], globalPayments=[{firebaseDocId:'global'}], status={};
+  const c={
+    payments:globalPayments, isScopedPaymentReviewVisible:()=>true, canUseAdminTabOperation:()=>true, firebaseReady:true,
+    db:{},firebaseUser:{uid:'finance'},studentDataSessionVersion:1,isCurrentStudentSession:()=>false,
+    getScopedPaymentReviewMonth:()=>month,getElement:()=>status,firestoreQuotaBlocked:false,
+    readAdminPaymentReviewMonth:label=>new Promise(resolve=>reads.push({label,resolve})),
+    renderScopedPaymentMonths(){}, renderPaymentTable(){shown=vm.runInContext('adminPaymentReview.active?.payments[0]?.firebaseDocId',c);},
+    markFirestoreQuotaExceeded(){}
+  };
+  vm.createContext(c);
+  vm.runInContext(html.match(/^    let adminPaymentReview = .*;$/m)[0],c);
+  vm.runInContext(source('loadAdminPaymentReview'),c);
+  await c.loadAdminPaymentReview(false);
+  assert.equal(reads.length,0);
+  month='ตุลาคม 2569';
+  const first=c.loadAdminPaymentReview(false);
+  month='พฤศจิกายน 2569';
+  const second=c.loadAdminPaymentReview(false);
+  await Promise.resolve();
+  for (const [index,tag] of [[1,'new'],[0,'old']]) {
+    reads[index].resolve({payments:[{firebaseDocId:tag}],relatedPayments:[],loadedAt:Date.now()});
+    await (index===1?second:first);
+  }
+  assert.equal(shown,'new');
+  month='ตุลาคม 2569';
+  await c.loadAdminPaymentReview(false);
+  assert.equal(shown,'old');
+  assert.equal(reads.length,2);
+  assert.deepEqual(c.payments,[{firebaseDocId:'global'}]);
+});
+
+test('payment decision reads the actual document and cannot overwrite a concurrently approved bill',async()=>{
+  const writes=[];
+  let status='ชำระแล้ว';
+  const c={
+    findPaymentByAnyId:()=>({id:'stored-id',firebaseDocId:'actual-document'}),
+    getPaymentReviewActionContext:()=>({entry:{},isCurrent:()=>true}),
+    readTuitionNoticeBundles:async()=>[],isActivePaymentBundle:()=>false,getPaymentBundleForPayment:()=>null,
+    getPaymentDisplayStatus:payment=>payment.status,getPaymentInstallmentSatang:()=>0,
+    markAdminReceiptCachesStale(){},markPaymentReviewCachesStale(){},updatePaymentReviewRecord:(entry,record)=>record,
+    buildFirebasePayload:(patch,id)=>({...patch,firebaseDocId:id,deleted:false}),
+    db:{
+      collection:()=>({doc:id=>({id})}),
+      async runTransaction(handler){
+        return handler({get:async ref=>({exists:true,id:ref.id,data:()=>({status,amount:1440})}),update:(ref,patch)=>writes.push({ref,patch})});
+      }
+    }
+  };
+  vm.createContext(c);
+  vm.runInContext(source('commitScopedPaymentDecision'),c);
+  await assert.rejects(c.commitScopedPaymentDecision('stored-id','สลิปไม่ผ่าน'),/ชำระแล้ว/);
+  assert.equal(writes.length,0);
+  status='รอตรวจสลิป';
+  const updated=await c.commitScopedPaymentDecision('stored-id','สลิปไม่ผ่าน');
+  assert.equal(updated.amount,1440);
+  assert.equal(writes[0].ref.id,'actual-document');
+  assert.equal(writes[0].patch.slipStatus,'rejected');
+  assert.equal('amount' in writes[0].patch,false);
+});
+
+test('bundle review loads every child including a legacy ID in another month and stops if a child is missing',async()=>{
+  const record={id:'bundle-public',firebaseDocId:'bundle-doc'};
+  const entry={relatedPayments:[]};
+  let legacyAvailable=true;
+  const c={
+    findPaymentBundleById:()=>record,isScopedPaymentReviewVisible:()=>true,
+    getPaymentReviewActionContext:()=>({entry,isCurrent:()=>true}),
+    getReceiptPaymentKeys:values=>values,
+    firebase:{firestore:{FieldPath:{documentId:()=> '__name__'}}},
+    buildReceiptInQueries:(collection,field,ids)=>[{field,ids}],
+    readReceiptQueryRows:async ([query])=>query.field==='__name__'
+      ? [{firebaseDocId:'same-month',month:'พฤศจิกายน 2569'}]
+      : legacyAvailable ? [{firebaseDocId:'other-month',id:12,month:'ตุลาคม 2569'}] : [],
+    loadStudentDisplayRecords:async()=>true,updatePaymentReviewRecord:(item,payment)=>item.relatedPayments.push(payment),
+    db:{collection:()=>({doc:id=>({async get(options){
+      assert.equal(id,'bundle-doc'); assert.equal(options.source,'server');
+      return {exists:true,id,data:()=>({id:'bundle-public',paymentIds:['same-month',12]})};
+    }})})}
+  };
+  vm.createContext(c);
+  vm.runInContext(source('refreshScopedPaymentBundle'),c);
+  await c.refreshScopedPaymentBundle('bundle-public');
+  assert.deepEqual(entry.relatedPayments.map(row=>row.firebaseDocId),['same-month','other-month']);
+  entry.relatedPayments.length=0;
+  legacyAvailable=false;
+  await assert.rejects(c.refreshScopedPaymentBundle('bundle-public'),/ไม่ครบ/);
+  assert.equal(entry.relatedPayments.length,0);
+});
+
+test('finance summary only queries requested months, deduplicates legacy payment fields and preserves ledger totals',async()=>{
+  const month='พฤศจิกายน 2569', previous='ตุลาคม 2569', other='กันยายน 2568';
+  const data={
+    payments:[
+      {key:'paid',month,paymentMonth:month,status:'ชำระแล้ว',amount:900},
+      {key:'installment',paymentMonth:month,status:'ค้างชำระ',amount:1000,installmentReceivedSatang:25025},
+      {key:'legacy',billingMonth:month,status:'รอชำระเงิน',amount:600},
+      {key:'cancelled',month,status:'ยกเลิก',slipStatus:'approved',amount:5000},
+      {key:'other',month:other,status:'ชำระแล้ว',amount:12000},
+      {key:'previous',month:previous,status:'ชำระแล้ว',amount:200},
+      {key:'no-month',status:'ชำระแล้ว',amount:10},
+    ],
+    expenses:[{key:'rent',month,amount:300.25},{key:'void',month,amount:500,deleted:true},{key:'other',month:other,amount:2500}]
+  };
+  const calls=[];
+  const c={
+    db:{collection(name){
+      const get=async(field,values,options)=>{
+        calls.push({name,field,values});
+        assert.equal(options.source,'server');
+        return {docs:data[name].filter(row=>!field||values.includes(row[field])).map(({key,...row})=>({id:key,data:()=>row}))};
+      };
+      return {get:options=>get(null,null,options),where:(field,op,values)=>{
+        assert.equal(op,'in');
+        return {get:options=>get(field,values,options)};
+      }};
+    }},
+    getPaymentDisplayStatus:payment=>payment.status,
+    readTuitionNoticeReceipts:async records=>records.filter(r=>r.firebaseDocId==='legacy').map(()=>({paymentId:'legacy',status:'published'})),
+    applyPaymentRepairsSync(rows, receipts) {
+      assert.ok(rows.every(row=>row.firebaseDocId!=='cancelled'));
+      for(const receipt of receipts) rows.find(row=>row.firebaseDocId===receipt.paymentId).status='ชำระแล้ว';
+    }
+  };
+  vm.createContext(c);
+  for(const name of ['getFinanceSummaryMonth','getTuitionNoticeMonth','readReceiptQueryRows','readFinanceSummaryMonths',
+    'isCoursePaymentCancelled','getPaymentInstallmentSatang','getPaymentFinalAmount','getPaymentReceivedAmount',
+    'getPaymentBalanceSatang','getFinanceExpectedAmount','getFinanceSummaryTotals']) vm.runInContext(source(name),c);
+  const [payments,expenses]=await Promise.all([
+    c.readFinanceSummaryMonths('payments',[month,previous],()=>true),
+    c.readFinanceSummaryMonths('expenses',[month,previous],()=>true)
+  ]);
+  assert.equal(payments.filter(row=>row.firebaseDocId==='paid').length,1);
+  assert.ok(calls.every(call=>call.field&&call.values.length===2));
+  assert.deepEqual({...c.getFinanceSummaryTotals(payments.filter(row=>c.getFinanceSummaryMonth(row,'payments')===month),expenses)},
+    {expected:2500,income:1750.25,remaining:749.75,totalExp:300.25,profit:1450});
+  assert.deepEqual({...c.getFinanceSummaryTotals(payments,expenses)},
+    {expected:2700,income:1950.25,remaining:749.75,totalExp:300.25,profit:1650});
+  const allExpenses=await c.readFinanceSummaryMonths('expenses',['ทั้งหมด'],()=>true);
+  assert.equal(allExpenses.some(row=>row.firebaseDocId==='other'),true);
+});
+
+test('year summary reuses a previously loaded month and expense edits patch both cached months',async()=>{
+  const reads=[];
+  const c={
+    firestoreQuotaBlocked:false,
+    readFinanceSummaryMonths:async (collection,months)=>{
+      reads.push({collection,months:Array.from(months)});
+      return months.map(month=>({firebaseDocId:month,month,amount:100}));
+    }
+  };
+  vm.createContext(c);
+  for(const name of ['newFinanceSummaryScope','getFinanceSummaryCacheKey','getFinanceSummaryMonth','ensureFinanceSummaryMonths','updateFinanceExpenseCache']) {
+    vm.runInContext(source(name),c);
+  }
+  vm.runInContext('let financeSummaryScope = newFinanceSummaryScope(); const FINANCE_DATA_TTL = 60000;',c);
+  const nov='พฤศจิกายน 2569', oct='ตุลาคม 2569';
+  await c.ensureFinanceSummaryMonths('expenses',[nov],false,()=>true);
+  await c.ensureFinanceSummaryMonths('expenses',[oct,nov],false,()=>true);
+  assert.deepEqual(reads,[{collection:'expenses',months:[nov]},{collection:'expenses',months:[oct]}]);
+  c.updateFinanceExpenseCache({firebaseDocId:nov,month:oct,amount:425},nov,false);
+  assert.equal(vm.runInContext("financeSummaryScope.cache.get('expenses:พฤศจิกายน 2569').rows.length",c),0);
+  assert.equal(vm.runInContext("financeSummaryScope.cache.get('expenses:ตุลาคม 2569').rows.reduce((sum,row)=>sum+row.amount,0)",c),525);
+  await c.ensureFinanceSummaryMonths('expenses',[oct,nov],false,()=>true);
+  assert.equal(reads.length,2);
+});
+
+test('opening the finance summary waits for period selection and yearly results stay scoped to the latest request',async()=>{
+  const months=['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+  const elements={financeSummaryMonthFilter:{value:''},expenseMonthFilter:{value:''},financeYearFilter:{value:''}};
+  const reads=[], rendered=[];
+  const c={
+    financeSummaryIsVisible:()=>true,firebaseReady:true,db:{},firebaseUser:{uid:'finance'},studentDataSessionVersion:1,
+    isCurrentStudentSession:()=>false,canUseAdminTabOperation:()=>true,
+    isQuotaOptimizedLoadingEnabled:()=>true,getThaiCalendarMonthNames:()=>months,
+    getElement:id=>elements[id],populateFinanceMonthFilter(){},renderFinanceSummary(){},renderExpenseTable(){},
+    renderYearlyFinanceSummary(){rendered.push(vm.runInContext('financeSummaryScope.sections.year.ready ? financeSummaryScope.year : 0',c));},
+    ensureFinanceSummaryMonths:(collection,labels)=>new Promise(resolve=>reads.push({collection,labels,resolve}))
+  };
+  vm.createContext(c);
+  for(const name of ['newFinanceSummaryScope','loadFinanceSummarySection','openFinanceSummary','loadFinanceYear']) vm.runInContext(source(name),c);
+  vm.runInContext('let financeSummaryScope = newFinanceSummaryScope();',c);
+  const config=html.slice(html.indexOf('    const FINANCE_SUMMARY_SECTIONS ='),html.indexOf('    async function loadFinanceSummarySection('));
+  vm.runInContext(config,c);
+  await c.openFinanceSummary();
+  assert.equal(reads.length,0);
+  elements.financeYearFilter.value='2568';
+  const first=c.loadFinanceYear(false);
+  elements.financeYearFilter.value='2569';
+  const second=c.loadFinanceYear(false);
+  assert.equal(reads.length,4);
+  assert.ok(reads.every(read=>read.labels.length===12));
+  for(const read of reads.slice(2)) read.resolve(true);
+  await second;
+  for(const read of reads.slice(0,2)) read.resolve(true);
+  await first;
+  assert.deepEqual(rendered.filter(Boolean),[2569]);
 });

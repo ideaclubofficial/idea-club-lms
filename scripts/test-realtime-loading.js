@@ -9,6 +9,7 @@ function source(name) {
   assert.ok(match, name);
   return html.slice(match.index, html.indexOf('\n    }', match.index) + 6);
 }
+const financeCollections = ['payments', 'receipts', 'paymentBundles', 'paymentMonths'];
 function setup() {
   const subscriptions = [], reads = [], timers = new Map(), renders = [];
   let timerId = 0;
@@ -46,6 +47,10 @@ function setup() {
     const docs = data.map(row => ({ id: row.id, data: () => ({ ...row }) }));
     sub.next({ docs, metadata, docChanges: () => changes || docs.map(doc => ({ type: 'added', doc })) });
   }
+  c.ensureStaffCollections = async (collections, options) => {
+    const session = c.startAdminPaymentDataListeners({collections, force:options.force});
+    await Promise.all(collections.map(name=>session.groups[name].ready));
+  };
   return { c, subscriptions, reads, renders, emit, flush() { for (const [id, fn] of [...timers]) { timers.delete(id); fn(); } } };
 }
 
@@ -81,11 +86,11 @@ test('pending-write metadata transition initializes and stop settles pending rea
 });
 
 test('admin re-entry reuses finance listeners; errors can restart them', async () => {
-  const h = setup(), first = h.c.startAdminPaymentDataListeners();
-  assert.equal(h.c.startAdminPaymentDataListeners(), first); assert.equal(h.subscriptions.length,4);
+  const h = setup(), first = h.c.startAdminPaymentDataListeners({collections:financeCollections});
+  assert.equal(h.c.startAdminPaymentDataListeners({collections:financeCollections}), first); assert.equal(h.subscriptions.length,4);
   h.subscriptions[0].error(new Error('permission-denied'));
   assert.equal(await first.groups.payments.ready,false);
-  const second = h.c.startAdminPaymentDataListeners(); assert.notEqual(first,second);
+  const second = h.c.startAdminPaymentDataListeners({collections:financeCollections}); assert.equal(first,second);
   assert.ok(h.subscriptions[0].stopped);
   h.emit(h.subscriptions[0],[{id:'late'}]); assert.equal(h.c.payments.length,0);
   h.emit(h.subscriptions[4],[{id:'p1',slipStatus:'waiting_admin_review'}]);
@@ -104,12 +109,12 @@ test('student modern and legacy identities stay covered; repeated starts reuse l
   await Promise.all(Object.values(first.groups).map(g=>g.ready));
   first.uiReady = true;
   h.emit(h.subscriptions[0],[{id:'p1'}]); h.emit(h.subscriptions[1],[{id:'p1'}]);
-  h.flush(); assert.equal(h.renders.length,6);
+  h.flush(); assert.deepEqual(h.renders,['refreshStudentPaymentMonthSelect','updateStudentSelectedPaymentMonth','renderStudentMobilePayment','renderStudentGamificationPanel','updateStudentCourseDisplay']);
   h.c.stopStudentPaymentListeners(); assert.ok(h.subscriptions.every(s=>s.stopped));
-  h.emit(h.subscriptions[0],[{id:'late'}]); h.flush(); assert.equal(h.renders.length,6);
+  h.emit(h.subscriptions[0],[{id:'late'}]); h.flush(); assert.equal(h.renders.length,5);
 });
 
-test('admin finance tab loads complete live datasets without duplicate one-off financial reads', async () => {
+test('scoped admin payment review opens without globally subscribing to financial history', async () => {
   const h = setup(); h.c.isQuotaOptimizedLoadingEnabled=()=>true;
   const staffSource = html.slice(html.indexOf('    const STAFF_DATA_GROUPS ='), html.indexOf('    async function ensureCoreDataLoaded('));
   for (const name of source('getStaffCollectionTargets').match(/return \{([\s\S]*?)\};/)[1].match(/\b\w+\b/g)) if (!h.c[name]) h.c[name]=[];
@@ -125,9 +130,9 @@ test('admin finance tab loads complete live datasets without duplicate one-off f
   for(const sub of h.subscriptions) h.emit(sub,[{id:'p1',amount:1200,slipStatus:'waiting_admin_review'}]);
   await loading;
   for(const name of ['payments','receipts','paymentBundles'])assert.ok(!h.reads.includes(name),name);
-  assert.deepEqual(h.subscriptions.map(s=>s.collection).sort(), ['paymentBundles','payments','receipts']);
-  assert.equal(h.reads.includes('paymentMonths'), false);
-  assert.equal(h.c.payments.some(p=>p.amount===1200),true);
+  assert.deepEqual(h.subscriptions, []);
+  assert.deepEqual(h.reads, ['settings']);
+  assert.equal(h.c.payments.length,0);
 });
 
 test('confirmed metadata-only snapshot applies a previously skipped write and preserves record references', async () => {
@@ -140,7 +145,7 @@ test('confirmed metadata-only snapshot applies a previously skipped write and pr
 });
 
 test('manual admin refresh restarts listeners without adding a get() path', async () => {
-  const h=setup(), button={}; h.c.startAdminPaymentDataListeners();
+  const h=setup(), button={}; h.c.startAdminPaymentDataListeners({collections:financeCollections});
   h.c.document={getElement:()=>button,getElementById:()=>button};
   for(const name of ['applyPaymentRepairsSync','renderPaymentTable','updatePaymentSummary','renderPaymentBundlePanel','renderAdminDashboard'])h.c[name]=()=>{};
   h.c.alert=message=>{throw new Error(message);};
@@ -167,7 +172,7 @@ function publishServer(h, collection, rows) {
 
 test('two admin devices converge on new unpaid bills, approvals, edits and deletions', async () => {
   const a = setup(), b = setup();
-  for (const h of [a,b]) h.c.startAdminPaymentDataListeners();
+  for (const h of [a,b]) h.c.startAdminPaymentDataListeners({collections:['payments']});
   const rows = [{id:'old', amount:100}, {id:'new', amount:900, slipStatus:'not_uploaded'}];
   // The writer already has the new row locally after a successful save.
   a.c.payments.push({...rows[1]});
@@ -185,7 +190,7 @@ test('two admin devices converge on new unpaid bills, approvals, edits and delet
 });
 
 test('finance snapshots include records beyond old caps and legacy records without updatedAt', async () => {
-  const h = setup(); h.c.startAdminPaymentDataListeners();
+  const h = setup(); h.c.startAdminPaymentDataListeners({collections:financeCollections});
   const rows = Array.from({length:701}, (_,i)=>({id:'p'+i, amount:i, slipStatus:'not_uploaded'}));
   publishServer(h, 'payments', rows);
   assert.equal(h.c.payments.length, 701);
@@ -222,13 +227,14 @@ test('receipt permission alone receives live receipts; unauthorized users start 
 
 test('refresh replaces stale bills and includes remotely created nonpending records in all finance datasets', async () => {
   const h = setup(), button = {};
-  h.c.startAdminPaymentDataListeners();
+  h.c.startAdminPaymentDataListeners({collections:financeCollections});
   publishServer(h, 'payments', [{id:'stale',amount:100}]);
   h.c.document = {getElementById:()=>button};
   for (const name of ['applyPaymentRepairsSync','renderPaymentTable','updatePaymentSummary','renderPaymentBundlePanel','renderAdminDashboard']) h.c[name]=()=>{};
   h.c.alert=message=>{throw new Error(message);};
   vm.runInContext(source('refreshAdminPaymentData'), h.c);
   const task = h.c.refreshAdminPaymentData();
+  assert.deepEqual(h.subscriptions.filter(sub=>sub.stopped).map(sub=>sub.collection),['payments','paymentBundles']);
   for (const collection of ['payments','receipts','paymentBundles','paymentMonths']) publishServer(h, collection, [{id:'remote',amount:1200}]);
   await task;
   for (const collection of ['payments','receipts','paymentBundles','paymentMonths']) {

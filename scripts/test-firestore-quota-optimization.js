@@ -33,7 +33,7 @@ test('online exam remote autosave is capped to a 120-second changed-only cadence
 });
 
 test('quota optimized Dashboard never opens finance listeners and finance subscribes only to requested collections', () => {
-  assert.match(html, /STUDENT_HOME_REALTIME_COLLECTIONS = \['courseEnrollments', 'payments', 'receipts', 'paymentBundles'\]/);
+  assert.match(html, /STUDENT_HOME_REALTIME_COLLECTIONS = \['courseEnrollments', 'payments'\]/);
   assert.match(html, /quotaOptimizedLoadingDisabled/);
   const finance = html.slice(html.indexOf('    function startAdminPaymentDataListeners('), html.indexOf('    function scheduleStudentRealtimeRefresh('));
   assert.match(finance, /\(options\.collections \|\| \[\]\)\.forEach/);
@@ -82,7 +82,7 @@ test('Spark plan defaults to bounded loading while search index remains separate
   context.systemSettings.studentSearchIndexVersion = 1;
   assert.equal(context.isQuotaOptimizedLoadingEnabled(), true);
   assert.equal(context.isStudentSearchIndexEnabled(), true);
-  assert.match(html, /Free-plan fallback:[\s\S]*orderBy\(firebase\.firestore\.FieldPath\.documentId\(\)\)\.limit\(adminStudentPerPage\)/);
+  assert.match(html, /function readAdminStudentBatch[\s\S]*orderBy\(firebase\.firestore\.FieldPath\.documentId\(\)\)\.limit\(limit\)/);
   for (const field of ['studentId', 'authUid', 'memberId', 'studentName']) {
     assert.match(html, new RegExp(field + ': \\[\\]'), field);
   }

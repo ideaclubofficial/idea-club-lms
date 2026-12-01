@@ -46,10 +46,10 @@ test('a failed identity query does not silently present a partial enrollment lis
 });
 
 test('default student pagination advances by the same 20 records that are displayed', async () => {
-  const sourceStart = html.indexOf('    async function loadAdminStudentServerPage(');
+  const sourceStart = html.indexOf('    async function readAdminStudentBatch(');
   const sourceEnd = html.indexOf('    function scheduleAdminStudentServerLoad(', sourceStart);
   const docs = Array.from({ length: 45 }, (_, i) => ({ id: String(i).padStart(2, '0'), data: () => ({ name: 'student' }) }));
-  const filter = { keyword: '', grade: 'ทั้งหมด' };
+  const filter = { keyword: '', grade: 'ทั้งหมด', location: 'ทั้งหมด', course: 'ทั้งหมด', courseStatus: 'ทั้งหมด', payment: 'ทั้งหมด', learningStatus: 'ทั้งหมด', overdue: 'ทั้งหมด' };
   const c = {
     isQuotaOptimizedLoadingEnabled: () => true, isStudentSearchIndexEnabled: () => false,
     firebaseReady: true, firebase: { firestore: { FieldPath: { documentId: () => '__name__' } } },
@@ -57,20 +57,22 @@ test('default student pagination advances by the same 20 records that are displa
       orderBy: () => query, limit: n => { limit = n; return query; }, startAfter: d => { after = d; return query; },
       get: async () => { const begin = after ? docs.indexOf(after) + 1 : 0; const page = docs.slice(begin, begin + limit); return { docs: page, size: page.length }; }
     }; return query; } },
-    getAdminStudentServerFilterState: () => filter, getElement: () => null,
+    getAdminStudentServerFilterState: () => filter, getAdminStudentServerFilterKey: () => JSON.stringify(filter), getElement: () => null,
+    firebaseUser: {uid:'admin'}, studentDataSessionVersion: 1, isStaffTabVisible:()=>true, canUseAdminTabOperation:()=>true,
+    getVisibleAdminStudents: rows=>rows, firestoreQuotaBlocked:false, STAFF_PAGE_CACHE_MS:300000,
     firebaseSnapshotItems: snapshot => snapshot.docs.map(d => ({ firebaseDocId: d.id })),
     loadCourseEnrollmentsForStudentPage: async () => [], mergeStudentEntityRecords() {}, mergeCourseEnrollmentEntityRecords() {},
     getStudentEntityKey: s => s.firebaseDocId, getCourseEnrollmentEntityKey: e => e.id,
     rebuildStudentLookupMap() {}, renderAdminStudents() {}, markFirestoreQuotaExceeded() {}, console,
     adminStudentPerPage: 20, adminStudentCurrentPage: 1,
-    adminStudentServerState: { key: '', loading: false, ready: false, page: 1, cursors: [], pageCache: new Map() }
+    adminStudentServerState: { key: '', page: 1, view: null, pending: null, pageCache: new Map() }
   };
   vm.createContext(c); vm.runInContext(html.slice(sourceStart, sourceEnd), c);
   const seen = [];
   for (let page = 0; page < 3; page++) {
     assert.equal(await c.loadAdminStudentServerPage(page ? 1 : 0), true);
-    seen.push(...c.adminStudentServerState.studentIds);
+    seen.push(...c.adminStudentServerState.view.studentIds);
   }
   assert.deepEqual(seen, docs.map(d => d.id));
-  assert.equal(c.adminStudentServerState.hasMore, false);
+  assert.equal(c.adminStudentServerState.view.hasMore, false);
 });

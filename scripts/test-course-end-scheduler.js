@@ -55,7 +55,9 @@ test('manual completion closes an empty course without writing student records',
   const context = {
     courses: [course],
     hasPermission(permission) { return permission === 'admin.courses'; },
-    getCourseCompletionTargets() { return []; },
+    isQuotaOptimizedLoadingEnabled() { return true; },
+    async readAdminCourseRoster(requested, mode) { assert.equal(requested, course); assert.equal(mode, 'current'); return { students: [], enrollments: [] }; },
+    getCourseCompletionTargets(requestedId, roster) { assert.equal(requestedId, course.id); assert.deepEqual(roster.students, []); return []; },
     confirm(message) { confirmation = message; return true; },
     alert(message) { alerts.push(message); },
     getThaiMonthFromDate() { return 'ตุลาคม 2569'; },
@@ -68,7 +70,7 @@ test('manual completion closes an empty course without writing student records',
   };
   vm.createContext(context);
   const start = html.indexOf('    async function completeCourseForStudents(');
-  const end = html.indexOf('    function onlineClassHasAccess(', start);
+  const end = html.indexOf('    function normalizeOnlineLocation(', start);
   assert.ok(start >= 0 && end > start, 'missing completeCourseForStudents source');
   vm.runInContext(html.slice(start, end), context);
 
@@ -85,10 +87,11 @@ test('manual completion closes an empty course without writing student records',
   assert.deepEqual(alerts, ['ปิดคอร์สเรียบร้อย']);
 });
 
-test('empty active course renders an enabled close-course action', () => {
+test('course completion action is available before reading the roster', () => {
   const start = html.indexOf('    function renderAdminCourseTableRow(');
   const end = html.indexOf('    function renderAdminCourses(', start);
   const source = html.slice(start, end);
-  assert.match(source, /completeActionLabel = completionTargets\.length \? 'จบคอร์ส' : 'ปิดคอร์ส'/);
+  assert.match(source, /actionCall\('completeCourseForStudents', courseId\)/);
+  assert.doesNotMatch(source, /getCourseCompletionTargets\(/);
   assert.doesNotMatch(source, /completeDisabled/);
 });

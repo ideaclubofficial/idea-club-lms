@@ -270,7 +270,7 @@ test('unparseable legacy Online schedule is preserved until controls change', ()
   });
 });
 
-test('student desktop and mobile render exactly one grade-based room with documents', () => {
+test('student desktop and mobile render one room without loading the separate document view', () => {
   const context = {
     escapeHtml: value => String(value),
     actionCall: (name, ...args) => `${name}(${args.join(',')})`,
@@ -289,7 +289,7 @@ test('student desktop and mobile render exactly one grade-based room with docume
   [false, true].forEach(mobile => {
     const output = context.renderStudentOnlineRoomCard('ป.4', 'ศูนย์ A', room, mobile);
     assert.equal((output.match(/data-student-online-room-card="true"/g) || []).length, 1);
-    assert.equal((output.match(/data-online-documents="true"/g) || []).length, 1);
+    assert.equal((output.match(/data-online-documents="true"/g) || []).length, 0);
     assert.match(output, /จันทร์ \/ พุธ \/ เสาร์/);
     assert.match(output, /16:00–18:30 น\./);
   });
@@ -324,5 +324,26 @@ test('student room renderer resolves once and ignores course count', () => {
   ], 'ป.4');
   assert.equal(resolveCount, 1);
   assert.equal((box.innerHTML.match(/data-student-online-room-card="true"/g) || []).length, 1);
-  assert.equal((box.innerHTML.match(/data-online-documents="true"/g) || []).length, 1);
+  assert.equal((box.innerHTML.match(/data-online-documents="true"/g) || []).length, 0);
+});
+
+test('student document panes render independently of a room and leave view blank while loading', () => {
+  const desktop={innerHTML:''}, mobile={innerHTML:''};
+  let ready=false;
+  const context={
+    currentStudent:{grade:'ม.1',preferredLocation:'ศูนย์ A'},
+    getStudentLearningScope:()=>({grade:'ม.1',location:'ศูนย์ A',allowed:true}),
+    isStudentLearningFeatureReady:()=>ready,
+    getElement:id=>id==='studentOnlineDocsList'?desktop:mobile,
+    resolveOnlineRoom(){throw new Error('document rendering must not depend on a room');},
+    renderStudentOnlineDocumentCards:(grade,location)=>grade+' '+location
+  };
+  vm.createContext(context);
+  vm.runInContext(sourceBetween('    function renderStudentLearningDocuments(', '    function renderStudentOnlineDocumentCards('),context);
+  context.renderStudentLearningDocuments();
+  assert.equal(desktop.innerHTML,'');
+  ready=true;
+  context.renderStudentLearningDocuments();
+  assert.equal(desktop.innerHTML,'ม.1 ศูนย์ A');
+  assert.equal(mobile.innerHTML,desktop.innerHTML);
 });

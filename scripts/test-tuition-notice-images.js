@@ -64,7 +64,7 @@ test('dismissing the share sheet cleans up without an error alert', async () => 
 });
 test('individual and selected exports respect finance permission and current filters', async () => {
   const calls = [], alerts = [];
-  const c = {hasPermission:()=>false,alert:text=>alerts.push(text),
+  const c = {hasPermission:()=>false,tuitionNoticeScopeReady:()=>true,alert:text=>alerts.push(text),
     getFilteredTuitionNoticeStudentRow:key=>key==='visible'?{payments:['visible']}:null,
     buildTuitionNoticeStudentRows:()=>[{key:'visible',payments:['visible']},{key:'hidden',payments:['hidden']}],
     tuitionNoticeSelectedStudentKeys:new Set(['visible','stale']),

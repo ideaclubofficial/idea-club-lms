@@ -135,13 +135,40 @@ test('embedded teacher tool obeys visible parent and financial summary declares 
  const names=h.c.getStaffTabCollections('admin-finance-summary');for(const name of ['payments','receipts','paymentBundles','paymentMonths','expenses'])assert.ok(names.includes(name),name);
 });
 
-test('backup waits for all datasets and refuses to download after a read failure',async()=>{
- const h=setup();let downloaded=false,message='';
- h.c.getFirebaseCollection=async()=>{throw new Error('offline');};h.c.alert=text=>message=text;h.c.confirm=()=>true;
- h.c.Blob=function(){downloaded=true;};vm.runInContext(source('exportAllDataBackup'),h.c);
- await h.c.exportAllDataBackup();assert.equal(downloaded,false);assert.match(message,/ข้อมูลสำรองไม่ครบ/);
+test('staff export publishes all server collections and never replaces loaded UI data',async()=>{
+ const h=setup();let exported,clicks=0;
+ h.c.canRunHardWipeData=()=>true;h.c.confirm=()=>true;h.c.staffDataExportInProgress=false;
+ h.c.students.push({id:'visible'});
+ h.c.db.collection=name=>({async get(options){
+  assert.equal(options.source,'server');
+  return {docs:[{id:'actual-'+name,data:()=>({firebaseDocId:'legacy',deleted:true})}]};
+ }});
+ h.c.Blob=function(parts){exported=JSON.parse(parts[0]);};
+ h.c.URL={createObjectURL:()=> 'blob:test',revokeObjectURL(){}};
+ h.c.document={body:{appendChild(){},removeChild(){}},createElement:()=>({click(){clicks++;}})};
+ h.c.setTimeout=fn=>fn();
+ vm.runInContext(source('exportAllDataBackup'),h.c);
+ await h.c.exportAllDataBackup();
+ assert.equal(clicks,1);
+ assert.deepEqual(h.c.students,[{id:'visible'}]);
+ assert.deepEqual(exported.courseEnrollments,[{firebaseDocId:'actual-courseEnrollments',deleted:true}]);
+ for(const name of Object.keys(h.c.getStaffCollectionTargets())) assert.equal(exported[name].length,1,name);
 });
 
+test('staff export refuses to download when a later collection read fails',async()=>{
+ const h=setup();let downloaded=false,message='';
+ h.c.canRunHardWipeData=()=>true;h.c.staffDataExportInProgress=false;
+ h.c.markFirestoreQuotaExceeded=()=>{};h.c.alert=text=>message=text;h.c.confirm=()=>true;
+ h.c.db.collection=name=>({async get(){
+  if(name==='courseEnrollments') throw new Error('offline');
+  return {docs:[]};
+ }});
+ h.c.Blob=function(){downloaded=true;};vm.runInContext(source('exportAllDataBackup'),h.c);
+ await h.c.exportAllDataBackup();
+ assert.equal(downloaded,false);
+ assert.equal(h.c.staffDataExportInProgress,false);
+ assert.match(message,/ข้อมูลสำรองไม่ครบ.*courseEnrollments/);
+});
 
 test('teacher student list includes primary pupils beyond the first 50 and legacy records',async()=>{
  const h=setup();h.c.isQuotaOptimizedLoadingEnabled=()=>true;
@@ -209,15 +236,14 @@ test('teacher roster loads saved profession, EXP, coins and reward history befor
   h.reads.push(name);
   if(name==='students')return [student];
   if(name==='studentGamificationProfiles')return [saved];
-  if(name==='studentGamificationEvents')return [{id:'past-award',studentId:student.id,exp:50}];
   return [];
  };
  await h.c.requestStaffTabData('teacher-students');
  const profile=h.c.getStudentGamificationProfile(student);
  assert.equal(profile.profession,'mage');assert.equal(profile.level,7);
  assert.equal(profile.exp,321);assert.equal(profile.coins,654);
- assert.equal(h.c.studentGamificationEvents[0].id,'past-award');
- for(const name of ['studentPersonalQuests','gamificationRedemptions','specialVoucherActivities'])assert.ok(h.reads.includes(name),name);
+ assert.ok(h.reads.includes('gamificationRedemptions'));
+ for(const name of ['studentPersonalQuests','studentGamificationEvents','specialVoucherActivities'])assert.ok(!h.reads.includes(name),name);
 });
 
 test('missing progress data blocks teacher rendering and reward actions until retry succeeds',async()=>{
@@ -240,4 +266,310 @@ test('missing progress data blocks teacher rendering and reward actions until re
  h.c.getFirebaseCollection=read;
  assert.equal(await h.c.requestStaffTabData('teacher-students'),true);
  assert.deepEqual(h.renders,['teacher-students']);
+});
+
+test('teacher loads Quest for the selected student only and reuses the complete legacy-aware cache',async()=>{
+ const h=setup(),gate=deferred(),queries=[];
+ const student={id:'child',authUid:'child-auth'};
+ const oldQuest={id:'old',studentId:'child'};
+ const authQuest={id:'auth-only',authUid:'child-auth'};
+ h.c.getStudentRecordDocId=s=>s.id;
+ h.c.canTeacherManageStudentReward=s=>s===student;
+ vm.runInContext(source('personalQuestMatchesStudent'),h.c);
+ h.c.studentPersonalQuests.push({id:'unrelated',studentId:'other'});
+ h.c.db.collection=name=>({where(field,operator,value){
+  return {async get(options){
+   queries.push({name,field,operator,value,source:options.source});
+   await gate.promise;
+   const rows=field==='studentId'?[oldQuest]:[oldQuest,authQuest,{id:'deleted',deleted:true}];
+   return {docs:rows.map(row=>({id:row.id,data:()=>row}))};
+  }};
+ }});
+ const reads=[h.c.loadTeacherStudentQuests(student),h.c.loadTeacherStudentQuests(student)];
+ assert.equal(await h.c.loadTeacherStudentQuests({id:'unrelated'}),false);
+ gate.resolve();
+ assert.deepEqual(await Promise.all(reads),[true,true]);
+ assert.equal(await h.c.loadTeacherStudentQuests(student),true);
+ assert.deepEqual(queries,[
+  {name:'studentPersonalQuests',field:'studentId',operator:'==',value:'child',source:'server'},
+  {name:'studentPersonalQuests',field:'authUid',operator:'==',value:'child-auth',source:'server'}
+ ]);
+ assert.deepEqual(h.c.studentPersonalQuests.map(row=>row.id),['unrelated','old','auth-only']);
+});
+
+test('teacher Quest cache discards old requests after an account change',async()=>{
+ const h=setup(),gate=deferred();
+ h.c.getStudentRecordDocId=s=>s.id;
+ h.c.canTeacherManageStudentReward=()=>true;
+ h.c.db.collection=()=>({where(){return this;},get:()=>gate.promise});
+ const read=h.c.loadTeacherStudentQuests({id:'child'});
+ h.c.resetStaffDataSession();
+ h.c.firebaseUser={uid:'B'};h.c.studentDataSessionVersion++;
+ gate.resolve({docs:[{id:'old-A',data:()=>({studentId:'child'})}]});
+ assert.equal(await read,false);
+ assert.deepEqual(h.c.studentPersonalQuests,[]);
+});
+
+test('failed Quest snapshot can be retried without treating the list as empty',async()=>{
+ const h=setup(),student={id:'child'};
+ let offline=true;
+ h.c.getStudentRecordDocId=s=>s.id;
+ h.c.canTeacherManageStudentReward=()=>true;
+ h.c.markFirestoreQuotaExceeded=()=>{};
+ vm.runInContext(source('personalQuestMatchesStudent'),h.c);
+ h.c.db.collection=()=>({where(){return this;},async get(){
+  if(offline)throw new Error('offline');
+  return {docs:[{id:'old',data:()=>({id:'old',studentId:'child'})}]};
+ }});
+ await assert.rejects(h.c.loadTeacherStudentQuests(student),/offline/);
+ offline=false;
+ assert.equal(await h.c.loadTeacherStudentQuests(student),true);
+ assert.equal(h.c.studentPersonalQuests[0].id,'old');
+});
+
+test('Quest completion checks server status and legacy award events before paying from a cold cache',async()=>{
+ const h=setup(),filters=[],writes=[],awards=[];
+ const student={id:'child'};
+ const cached={id:'quest-id',studentId:student.id,status:'pending',rewardExp:50};
+ let serverQuest={...cached,status:'completed'};
+ let events=[{deleted:true},{}];
+ Object.assign(h.c,{
+  currentTeacher:{},getStudentRecordDocId:s=>s.id,canTeacherManageStudentReward:()=>true,
+  findPersonalQuestById:()=>cached,confirm:()=>true,getActiveTeacherAwardInfo:()=>({}),
+  firebase:{firestore:{FieldValue:{serverTimestamp:()=>null}}},
+  renderTeacherStudents(){},renderStudentGamificationPanel(){},openGiveExpBubbleForStudent(){},
+  awardGamificationForStudent:(...args)=>{awards.push(args);return null;}
+ });
+ h.c.students.push(student);
+ for(const name of ['personalQuestMatchesStudent','hasPersonalQuestAward','completePersonalQuest'])vm.runInContext(source(name),h.c);
+ h.c.db.collection=name=>{
+  if(name==='studentPersonalQuests')return {doc(id){assert.equal(id,cached.id);return {
+   async get(options){assert.equal(options.source,'server');return {exists:true,data:()=>serverQuest};},
+   async set(payload){writes.push(payload);}
+  };}};
+  assert.equal(name,'studentGamificationEvents');
+  return {where(field,op,value){filters.push([field,op,value]);return this;},async get(options){
+   assert.equal(options.source,'server');return {docs:events.map(row=>({data:()=>row}))};
+  }};
+ };
+ await h.c.completePersonalQuest(cached.id);
+ assert.equal(writes.length,0);
+ assert.equal(filters.length,0);
+ serverQuest={...cached,status:'pending'};
+ await h.c.completePersonalQuest(cached.id);
+ assert.equal(writes[0].status,'completed');
+ assert.deepEqual(filters,[['sourceType','==','personalQuest'],['sourceId','==','quest-id']]);
+ assert.equal(awards.length,0);
+ cached.status='pending';
+ events=[{deleted:true}];
+ await h.c.completePersonalQuest(cached.id);
+ assert.equal(awards.length,1);
+});
+
+test('special voucher activities load after opening an authorized voucher and are reused',async()=>{
+ const h=setup(),views=[];
+ const student={id:'child'};
+ let allowed=false;
+ Object.assign(h.c,{
+  isQuotaOptimizedLoadingEnabled:()=>true, isSpecialVoucherRedemption:()=>true,
+  findStudentForRedemption:()=>student, canUseSpecialVoucherForStudent:()=>allowed,
+  getSpecialVoucherDisplayTitle:()=> 'บัตรพิเศษ', getStudentDisplayName:()=> 'นักเรียน',
+  renderSpecialVoucherActivityOptionsHtml:()=>'<option>IDEA Camp</option>', onSpecialVoucherUseTypeChange(){},
+  escapeHtml:String, editBubbleInstanceId:0, alert(){},
+  openViewBubble(){h.c.editBubbleInstanceId++;},
+  openEditBubble(title, body){views.push(body);}
+ });
+ h.roots.editBubbleOverlay={classList:{contains:()=>false}};
+ h.c.gamificationRedemptions.push({id:'voucher',status:'pending'});
+ for(const name of ['jsArg','loadStaffRewardDialog','useSpecialVoucherRedemption'])vm.runInContext(source(name),h.c);
+ await h.c.useSpecialVoucherRedemption('voucher');
+ assert.deepEqual(h.reads,[]);
+ allowed=true;
+ await h.c.useSpecialVoucherRedemption('voucher');
+ await h.c.useSpecialVoucherRedemption('voucher');
+ assert.deepEqual(h.reads,['specialVoucherActivities']);
+ assert.equal(views.length,2);
+ assert.match(views[0],/IDEA Camp/);
+});
+
+function setupPagedStaffLists(records) {
+ const h=setup();
+ const elements=new Map();
+ let visible='admin-announcements';
+ for(const id of ['admin-announcements','admin-activity-log']) {
+  elements.set(id+'-order',{value:'recent'});
+  elements.set(id+'-load',{textContent:''});
+ }
+ for(const id of ['announcementsPagination','activityLogsPagination']) elements.set(id,{innerHTML:''});
+ h.c.getElement=id=>elements.get(id);
+ h.c.isStaffTabVisible=id=>id===visible;
+ h.c.LIST_PAGE_SIZE=20;
+ h.c.firebase={firestore:{FieldPath:{documentId:()=> '__name__'}}};
+ h.c.rememberFirebaseDocumentSnapshot=()=>{};
+ h.c.markFirestoreQuotaExceeded=()=>{};
+ h.c.hasPermission=()=>true;
+ h.c.alert=()=>{};
+ h.c.renderAnnouncements=h.c.renderActivityLogs=rows=>{h.rendered=Array.from(rows);};
+ h.c.db={collection(name){
+  let field, limit, cursor;
+  const query={
+   orderBy(key,direction){field=key;assert.equal(direction,'desc');return query;},
+   limit(size){limit=size;return query;},
+   startAfter(doc){cursor=doc.id;return query;},
+   async get(options){
+    assert.equal(options.source,'server');
+    h.reads.push({name,field,limit,cursor});
+    if(h.beforeRead) await h.beforeRead();
+    const sorted=records.filter(r=>field==='__name__'||Object.hasOwn(r,field)).sort((a,b)=>
+     field==='__name__'?b.docId.localeCompare(a.docId):b[field]-a[field]);
+    const start=cursor?sorted.findIndex(r=>r.docId===cursor)+1:0;
+    return {docs:sorted.slice(start,start+limit).map(row=>({id:row.docId,data:()=>row}))};
+   }
+  };
+  return query;
+ }};
+ const start=html.indexOf('    const STAFF_PAGED_LISTS =');
+ const end=html.indexOf('    async function createMonthlyPaymentRecords()',start);
+ const listSource=html.slice(start,end).replace(source('renderActivityLogs'),'').replace(source('getActivityLogDate'),'');
+ h.c.getActivityLogDate=row=>row.createdAtText||'';
+ vm.runInContext(listSource,h.c);
+ h.setVisible=tab=>{visible=tab;};
+ h.elements=elements;
+ return h;
+}
+
+test('staff lists query only when visible, reuse pages, and expose records missing the sort field',async()=>{
+ const tab='admin-announcements';
+ const h=setupPagedStaffLists(Array.from({length:54},(_,i)=>({
+  docId:String(i).padStart(3,'0'),updatedAt:i,title:'ประกาศ '+i,deleted:i===53
+ })).concat([{docId:'legacy',id:'stored-id',title:'ประกาศเดิม'}]));
+ h.setVisible('');
+ await h.c.openStaffPagedList(tab);
+ assert.equal(h.reads.length,0);
+ h.setVisible(tab);
+ const initial=h.c.openStaffPagedList(tab);
+ assert.equal(h.c.openStaffPagedList(tab),initial);
+ await initial;
+ assert.equal(h.rendered.length,20);
+ assert.equal(h.rendered[0].firebaseDocId,'052');
+ assert.equal(h.reads[1].limit,1);
+ await h.c.moveStaffPagedListPage(tab,1);
+ assert.equal(h.rendered[0].firebaseDocId,'032');
+ const count=h.reads.length;
+ await h.c.moveStaffPagedListPage(tab,-1);
+ await h.c.openStaffPagedList(tab);
+ assert.equal(h.reads.length,count);
+ h.elements.get(tab+'-order').value='all';
+ await h.c.openStaffPagedList(tab);
+ assert.equal(h.rendered[0].firebaseDocId,'legacy');
+ assert.equal(h.rendered[0].id,'stored-id');
+ assert.equal(h.reads[count].field,'__name__');
+ await h.c.openStaffPagedList(tab,true);
+ assert.ok(h.reads.length>count+1);
+});
+
+test('account change discards a pending list and CSV reads the full legacy history separately',async()=>{
+ const tab='admin-activity-log';
+ const data=Array.from({length:123},(_,i)=>({
+  docId:String(i).padStart(3,'0'),action:'Log '+i,createdAt:i,deleted:i===10
+ })).concat([{docId:'old',action:'Old log',createdAtText:'legacy date'}]);
+ const h=setupPagedStaffLists(data);
+ h.setVisible(tab);
+ const request=deferred();
+ h.beforeRead=()=>request.promise;
+ const pending=h.c.openStaffPagedList(tab);
+ await Promise.resolve();
+ h.c.studentDataSessionVersion++;
+ h.c.firebaseUser={uid:'B'};
+ h.c.resetStaffPagedLists();
+ request.resolve();
+ await pending;
+ assert.deepEqual(h.rendered,[]);
+ h.beforeRead=null;
+ let csv;
+ h.c.downloadCsv=(name,rows)=>{csv=rows;};
+ await h.c.exportActivityLogsCsv({disabled:false});
+ assert.equal(csv.length,124);
+ assert.equal(csv[1][2],'Old log');
+ assert.deepEqual(h.rendered,[]);
+});
+
+test('student search scans bounded grade pages and can continue to a legacy match without an index',async()=>{
+ const h=setup();
+ const rows=Array.from({length:106},(_,index)=>({id:String(index).padStart(3,'0'),grade:'ม.1'}));
+ rows[104].course='ชื่อคอร์สเก่า';
+ const reads=[];
+ h.c.adminStudentPerPage=20;
+ h.c.firebase={firestore:{FieldPath:{documentId:()=> '__name__'}}};
+ h.c.db={collection(name){
+  assert.equal(name,'students');
+  let limit,cursor;
+  const query={
+   where(field,op,value){assert.deepEqual([field,op,value],['grade','==','ม.1']);return query;},
+   orderBy(field){assert.equal(field,'__name__');return query;},
+   limit(size){limit=size;return query;},
+   startAfter(doc){cursor=doc.id;return query;},
+   async get(options){
+    assert.equal(options.source,'server');
+    reads.push(limit);
+    const start=cursor?rows.findIndex(row=>row.id===cursor)+1:0;
+    return {docs:rows.slice(start,start+limit).map(row=>({id:row.id,data:()=>row}))};
+   }
+  };
+  return query;
+ }};
+ h.c.firebaseSnapshotItems=snapshot=>snapshot.docs.map(doc=>doc.data());
+ h.c.loadCourseEnrollmentsForStudentPage=async()=>[];
+ h.c.getVisibleAdminStudents=(students,filter)=>students.filter(student=>student.course?.includes(filter.keyword));
+ const filter={grade:'ม.1',keyword:'คอร์สเก่า',course:'ทั้งหมด',courseStatus:'ทั้งหมด',payment:'ทั้งหมด',location:'ทั้งหมด',learningStatus:'ทั้งหมด',overdue:'ทั้งหมด'};
+ vm.runInContext(source('readAdminStudentBatch')+'\n'+source('readAdminStudentMatches'),h.c);
+ const first=await h.c.readAdminStudentMatches(filter,null,()=>true);
+ assert.equal(first.students.length,0);
+ assert.equal(first.hasMore,true);
+ assert.deepEqual(reads,[20,20,20,20,20]);
+ const next=await h.c.readAdminStudentMatches(filter,first.cursor,()=>true);
+ assert.equal(next.students[0].id,'104');
+ assert.equal(next.hasMore,false);
+ const all=await h.c.readAdminStudentMatches(filter,null,()=>true,true);
+ assert.equal(all.students[0].id,'104');
+});
+
+test('course catalog upgrades an existing capped list once and keeps legacy courses',async()=>{
+ const h=setup();
+ h.c.isQuotaOptimizedLoadingEnabled=()=>true;
+ h.c.getFirebaseCollection=async(name,deleted,status,options)=>{
+  h.reads.push(name);
+  if(name!=='courses') return [];
+  return options.unbounded ? [{id:'new',updatedAt:100},{id:'old',archived:true}] : [{id:'new',updatedAt:100}];
+ };
+ await h.c.ensureStaffCollections(['courses']);
+ await h.c.requestStaffTabData('admin-courses');
+ assert.deepEqual(h.c.courses.map(row=>row.id),['new','old']);
+ assert.equal(h.reads.filter(name=>name==='courses').length,2);
+ await h.c.requestStaffTabData('admin-courses');
+ assert.equal(h.reads.filter(name=>name==='courses').length,2);
+});
+
+test('course history check finds embedded legacy history without depending on the visible student page',async()=>{
+ const h=setup();
+ h.c.normalizeTextValue=value=>String(value).trim().toLowerCase();
+ h.c.studentHasCompletedCourseRecord=(student,id)=>student.completedCourseId===id;
+ h.c.db={collection(name){
+  const query={
+   where(field,op,value){assert.deepEqual([field,op,value],['courseId','==','legacy-course']);return query;},
+   limit(count){assert.equal(count,1);return query;},
+   async get(options){
+    assert.equal(options.source,'server');
+    h.reads.push(name);
+    if(name==='courseEnrollments') return {empty:true,docs:[]};
+    return {docs:[{id:'old-student',data:()=>({deleted:true,courseCompletionHistory:[{course:'คอร์สเก่า'}]})}]};
+   }
+  };
+  return query;
+ }};
+ vm.runInContext(source('readAdminCourseRoster'),h.c);
+ const checked=await h.c.readAdminCourseRoster({id:'legacy-course',name:'คอร์สเก่า'},'checkHistory');
+ assert.equal(checked.hasHistory,true);
+ assert.deepEqual(h.reads,['courseEnrollments','students']);
+ assert.equal(h.c.students.length,0);
 });

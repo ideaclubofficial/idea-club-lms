@@ -16,7 +16,9 @@ const courseLocationsStart = html.indexOf('    function getCourseLocations(');
 const courseLocationsEnd = html.indexOf('    function subjectOptionsHtml(', courseLocationsStart);
 const concurrencyStart = html.indexOf('    async function runAdminEnrollmentTasksWithConcurrency(');
 const concurrencyEnd = html.indexOf('    async function adminBulkEnrollStudents(', concurrencyStart);
-const source = html.slice(start, end) + '\n' + html.slice(promotionStart, promotionEnd) + '\n' +
+const identityStart = html.indexOf('    function getStudentIdentityKeys(');
+const identityEnd = html.indexOf('    function getPrimaryStudentIdentityKey(', identityStart);
+const source = html.slice(identityStart, identityEnd) + '\n' + html.slice(start, end) + '\n' + html.slice(promotionStart, promotionEnd) + '\n' +
   html.slice(courseLocationsStart, courseLocationsEnd) + '\n' + html.slice(bulkEligibilityStart, bulkEligibilityEnd) + '\n' + html.slice(concurrencyStart, concurrencyEnd);
 
 function createContext() {
@@ -241,8 +243,8 @@ test('course management separates completed courses into a historical subsection
   assert.match(html, /id="adminCompletedCourseTableBody"/);
   assert.match(html, /id="adminCompletedCourseCount"/);
   assert.match(html, /คอร์สที่จบแล้ว/);
-  assert.match(html, /const activeCourses = \(courses \|\| \[\]\)\.filter\(function\(course\) \{ return course && course\.deleted !== true && !isCourseCompleted\(course\); \}\)/);
-  assert.match(html, /const completedCourses = \(courses \|\| \[\]\)\.filter\(function\(course\) \{ return course && course\.deleted !== true && isCourseCompleted\(course\); \}\)/);
+  assert.match(html, /const active = scoped\.filter\(function\(course\) \{ return !isCourseCompleted\(course\); \}\)/);
+  assert.match(html, /const completed = scoped\.filter\(isCourseCompleted\)/);
 });
 
 test('course schedule and feature columns open compact detail bubbles', () => {
@@ -256,9 +258,10 @@ test('course schedule and feature columns open compact detail bubbles', () => {
 
 test('course management student column opens a permission-guarded student list bubble', () => {
   assert.match(html, /actionCall\('openAdminCourseStudentsBubble', courseId\)/);
-  assert.match(html, />ดูนักเรียน \(' \+ summary\.total \+ '\)<\/button>/);
+  assert.match(html, />ดูนักเรียน<\/button>/);
   assert.match(html, /function openAdminCourseStudentsBubble\(courseId\) \{\s+if \(!canManageAdminCourseEnrollments\(\)\)/);
-  assert.match(html, /function getAdminCourseStudentRows\(course\)/);
+  assert.match(html, /function getAdminCourseStudentRows\(course, roster\)/);
+  assert.match(html, /await getCachedAdminCourseRoster\(course\)/);
   assert.match(html, /getStudentCompletedCourseHistoryRecord\(student, courseId\)/);
   assert.match(html, /ชื่อเล่น:/);
   assert.match(html, /Member ID:/);
