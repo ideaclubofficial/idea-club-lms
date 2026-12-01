@@ -222,6 +222,30 @@ test('cached first page cannot bypass teacher roster loading through tab readine
  assert.equal(h.c.requireStaffTabData('teacher-students'),true);
 });
 
+test('payment round loads the complete billing roster after visiting a capped student screen',async()=>{
+ const h=setup();
+ h.c.isQuotaOptimizedLoadingEnabled=()=>true;
+ const roster=['students','courseEnrollments','courses'];
+ const reads=[];
+ h.c.getFirebaseCollection=async(name,deleted,status,options)=>{
+  reads.push({name,unbounded:!!options?.unbounded});
+  return roster.includes(name)?[{id:options?.unbounded?'outside-first-page':'first-page'}]:[];
+ };
+ await h.c.ensureStaffCollections(['students','courses']);
+ const roundCollections=h.c.getStaffTabCollections('admin-payment-round');
+ assert.ok(roster.every(name=>roundCollections.includes(name)));
+ await h.c.ensureStaffCollections(roundCollections);
+ assert.equal(h.c.requireStaffTabData('admin-payment-round'),false);
+ assert.equal(await h.c.requestStaffTabData('admin-payment-round'),true);
+ for(const name of roster){
+  assert.equal(h.c[name][0].id,'outside-first-page');
+  assert.deepEqual(reads.filter(read=>read.name===name).map(read=>read.unbounded),[false,true]);
+ }
+ const count=reads.length;
+ await h.c.requestStaffTabData('admin-payment-round');
+ assert.equal(reads.length,count);
+});
+
 test('teacher roster loads saved profession, EXP, coins and reward history before rendering',async()=>{
  const h=setup();h.c.isQuotaOptimizedLoadingEnabled=()=>true;
  const student={id:'primary-child',authUid:'child-auth',memberId:'0099'};

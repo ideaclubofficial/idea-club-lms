@@ -7019,7 +7019,7 @@
                   <p style="color:#6b7280; margin-bottom:12px;">ตรวจยอดที่นักเรียนจะเห็น เมื่อถูกต้องให้กดบันทึก</p>
                   <div id="paymentRecordPreviewSummary" class="dashboard-grid"></div>
                   <div id="paymentPreviewFilterBar" style="display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 8px;align-items:center;">
-                    <input id="paymentPreviewFilterName" type="text" placeholder="ค้นหาชื่อนักเรียน..." style="flex:1;min-width:140px;max-width:220px;" oninput="filterPaymentPreviewTable()" />
+                    <input id="paymentPreviewFilterName" type="text" placeholder="ค้นหาชื่อ / Member ID" style="flex:1;min-width:140px;max-width:220px;" oninput="filterPaymentPreviewTable()" />
                     <select id="paymentPreviewFilterCourse" onchange="filterPaymentPreviewTable()" style="min-width:120px;">
                       <option value="">คอร์สทั้งหมด</option>
                     </select>
@@ -12045,7 +12045,7 @@
       'admin-online-class': ['courses', 'onlineRooms', 'onlineDocuments'],
       'admin-online-documents': ['courses', 'onlineDocuments'],
       'admin-video': ['courses', 'onDemandClips'],
-      'admin-payment-round': ['paymentMonths', 'courses', 'payments', 'receipts', 'paymentBundles'],
+      'admin-payment-round': ['paymentMonths', 'students', 'courses', 'courseEnrollments', 'payments', 'receipts', 'paymentBundles'],
       'admin-payment': [],
       'admin-tuition-notices': [],
       'admin-private-lesson-billing': ['payments', 'monthlyPlanSessions'],
@@ -12133,6 +12133,13 @@
       const tabData = optimized ? QUOTA_OPTIMIZED_STAFF_TAB_DATA : STAFF_TAB_DATA;
       const groups = (optimized ? ['settings'] : ['core']).concat(tabData[tabId] || []);
       return Array.from(new Set(groups.reduce(function(names, group) { return names.concat(STAFF_DATA_GROUPS[group] || [group]); }, [])));
+    }
+
+    function getStaffTabUnboundedCollections(tabId) {
+      if (tabId === 'teacher-students') return ['students', 'courses'];
+      if (!isQuotaOptimizedLoadingEnabled()) return [];
+      if (tabId === 'admin-payment-round') return ['students', 'courses', 'courseEnrollments'];
+      return ['admin-students', 'admin-courses'].includes(tabId) ? ['courses'] : [];
     }
 
     function isStaffCollectionReady(name) {
@@ -12273,9 +12280,7 @@
             }
           })
         : Promise.resolve();
-      // The teacher roster filters locally: a first-page cache omits entire grades.
-      const collectionOptions = tabId === 'teacher-students' ? { unboundedCollections: ['students', 'courses'] }
-        : isQuotaOptimizedLoadingEnabled() && ['admin-students', 'admin-courses'].includes(tabId) ? { unboundedCollections: ['courses'] } : {};
+      const collectionOptions = { unboundedCollections: getStaffTabUnboundedCollections(tabId) };
       const pending = Promise.all([ensureStaffCollections(getStaffTabCollections(tabId), collectionOptions), rosterTask]).then(async function() {
         if (!firebaseUser || firebaseUser.uid !== uid || studentDataSessionVersion !== version) return false;
         if (tabId === 'teacher-attendance' && !isAttendanceRosterReadyForDate(getPickupDateValue())) await loadAttendanceRosterForDate(getPickupDateValue());
@@ -12310,11 +12315,10 @@
     function requireStaffTabData(tabId) {
       if (!Object.prototype.hasOwnProperty.call(STAFF_TAB_DATA, tabId)) return true;
       const attendanceReady = tabId !== 'teacher-attendance' || isAttendanceRosterReadyForDate(getPickupDateValue());
-      const teacherRosterReady = tabId !== 'teacher-students' || ['students', 'courses'].every(function(name) {
+      const fullCollectionsReady = getStaffTabUnboundedCollections(tabId).every(function(name) {
         return staffCollectionStates[name] && staffCollectionStates[name].unbounded;
       });
-      const courseCatalogReady = !isQuotaOptimizedLoadingEnabled() || !['admin-students', 'admin-courses'].includes(tabId) || (staffCollectionStates.courses && staffCollectionStates.courses.unbounded);
-      if (staffDataSessionUid !== (firebaseUser && firebaseUser.uid) || !getStaffTabCollections(tabId).every(isStaffCollectionReady) || !attendanceReady || !teacherRosterReady || !courseCatalogReady) {
+      if (staffDataSessionUid !== (firebaseUser && firebaseUser.uid) || !getStaffTabCollections(tabId).every(isStaffCollectionReady) || !attendanceReady || !fullCollectionsReady) {
         requestStaffTabData(tabId);
         return false;
       }
@@ -38101,7 +38105,7 @@
         const saveRowButton = canSelect ? '<button class="btn btn-green" style="font-size:12px;padding:4px 10px;" type="button" onclick="saveSinglePaymentCoursePriceAndRecord(\'' + jsArg(month) + '\',\'' + jsArg(studentKey) + '\')">บันทึกยอด</button>' : '';
         const deleteRowButton = payment && isPaymentRecordUpdatable(payment) ? '<button class="btn btn-red" style="font-size:12px;padding:4px 10px;" type="button" onclick="deleteStudentMonthPayment(\'' + jsArg(month) + '\',\'' + jsArg(studentKey) + '\')">ลบรายการยอด</button>' : '';
         return '<tr data-student-id="' + escapeHtml(String(studentKey || '')) + '"' +
-            ' data-name="' + escapeHtml(getStudentDisplayName(student).toLowerCase()) + '"' +
+            ' data-name="' + escapeHtml([getStudentDisplayName(student), student.memberId, student.studentId].join(' ').toLowerCase()) + '"' +
             ' data-course="' + escapeHtml(student.course || '') + '"' +
             ' data-location="' + escapeHtml(student.preferredLocation || '') + '"' +
             ' data-record-status="' + recordStatusText + '" style="' + (isSkipped ? 'opacity:0.45;' : '') + '">' +
