@@ -175,13 +175,25 @@ async function shouldSkipAuthCleanup(uid, requesterUid) {
   if (!uid || uid === requesterUid) return "ข้ามบัญชีผู้สั่งงานหรือ uid ว่าง";
 
   const userDoc = await db.collection("users").doc(uid).get();
+  const profile = userDoc.data() || {};
   if (userDoc.exists) {
-    const userData = userDoc.data() || {};
-    const role = String(userData.role || "").toLowerCase();
-    const appRole = String(userData.appRole || "");
+    const role = String(profile.role || "").toLowerCase();
+    const appRole = String(profile.appRole || "");
     if (role !== "student" || ["SuperAdmin", "Admin", "Teacher", "Finance", "Manager"].includes(appRole)) {
       return "ข้ามเพราะ users/{uid} ไม่ใช่นักเรียน";
     }
+  }
+
+  const studentCollection = db.collection("students");
+  const linkedIds = new Set([uid, profile.linkedStudentId, profile.studentDocId, ...(Array.isArray(profile.linkedStudentIds) ? profile.linkedStudentIds : [])]
+    .filter((id) => typeof id === "string" && id && !id.includes("/")));
+  const [linkedDocs, byAuthUid, byLegacyUid] = await Promise.all([
+    Promise.all(Array.from(linkedIds, (id) => studentCollection.doc(id).get())),
+    studentCollection.where("authUid", "==", uid).get(),
+    studentCollection.where("uid", "==", uid).get(),
+  ]);
+  if ([...linkedDocs, ...byAuthUid.docs, ...byLegacyUid.docs].some((doc) => doc.exists && doc.data().deleted !== true)) {
+    return "ข้ามเพราะบัญชียังผูกกับข้อมูลนักเรียน";
   }
 
   const teacherSnapshot = await db.collection("teachers").where("authUid", "==", uid).limit(1).get();
@@ -637,6 +649,16 @@ exports.cleanupDeletedStudentAuthAccounts = onCall(async (request) => {
   if (!dryRun) {
     for (const candidate of candidates) {
       try {
+        const currentQueue = await candidate.doc.ref.get();
+        if (currentQueue.data()?.status !== "queued" || !currentQueue.updateTime.isEqual(candidate.doc.updateTime)) {
+          skipped.push({ uid: candidate.uid, email: candidate.email, reason: "คิวล้างบัญชีเปลี่ยนแล้ว" });
+          continue;
+        }
+        const skipReason = await shouldSkipAuthCleanup(candidate.uid, requesterUid);
+        if (skipReason) {
+          skipped.push({ uid: candidate.uid, email: candidate.email, reason: skipReason });
+          continue;
+        }
         await admin.auth().deleteUser(candidate.uid);
         await candidate.doc.ref.set({
           status: "deleted",

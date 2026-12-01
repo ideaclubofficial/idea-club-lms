@@ -1133,6 +1133,35 @@ test('monthly payment targets exclude enrollments whose course has completed', (
   assert.deepEqual(Array.from(targets, target => target.courseId), ['course-active']);
 });
 
+test('round records count only committed writes and retain the original amount when an update fails', async () => {
+  const students = ['new-failed', 'update-failed', 'new-saved'].map(memberId => ({ memberId, course: 'Math' }));
+  const existing = { id: 'update-failed', finalAmount: 1700, status: 'รอชำระเงิน' };
+  const payments = [existing];
+  const c = {
+    payments, console: { error() {} },
+    getMonthlyPaymentTargetStudentsForMonth: () => students,
+    findPaymentForStudentMonth: student => student.memberId === 'update-failed' ? existing : null,
+    getExpectedPaymentAmountForStudent: () => 2000,
+    getCourseByStudentOrName: () => null,
+    isPaymentRecordUpdatable: () => true,
+    buildStudentMonthlyPaymentRecord: student => ({ id: student.memberId }),
+    getPaymentRecordId: payment => payment.id,
+    setFirebaseDocument: async (collection, payment) => {
+      assert.equal(collection, 'payments');
+      if (payment.id !== 'new-saved') throw new Error('offline');
+    }
+  };
+  vm.createContext(c);
+  for (const name of ['createOrUpdateMonthlyPaymentRecordsForMonth', 'formatMonthlyPaymentSaveSummary']) vm.runInContext(source(name), c);
+  const result = await c.createOrUpdateMonthlyPaymentRecordsForMonth('พฤศจิกายน 2569', undefined, { payments, paymentBundles: [] });
+  assert.equal(result.created, 1);
+  assert.equal(result.updated, 0);
+  assert.deepEqual(Array.from(result.failed), ['new-failed · Math', 'update-failed · Math']);
+  assert.deepEqual(payments.map(payment => payment.id), ['update-failed', 'new-saved']);
+  assert.equal(existing.finalAmount, 1700);
+  assert.match(c.formatMonthlyPaymentSaveSummary(result), /บันทึกไม่สำเร็จ 2 รายการ/);
+});
+
 test('preview deletion removes only an unlocked payment record', async () => {
   const payment = { id: 'payment-1', student: 'นักเรียนทดสอบ', month: 'ตุลาคม 2569', status: 'รอชำระเงิน' };
   const student = { id: 'student-1', name: 'นักเรียนทดสอบ' };
@@ -1140,6 +1169,7 @@ test('preview deletion removes only an unlocked payment record', async () => {
   const result = { textContent: '', style: {} };
   const c = {
     payments: [payment],
+    getAdminPaymentRoundDataForWrite: async () => ({ payments: c.payments, paymentBundles: [] }),
     findStudentByIdentityKey: () => student,
     findPaymentForStudentMonth: () => payment,
     isPaymentRecordUpdatable: () => true,
@@ -1383,6 +1413,54 @@ test('payment review performs no reads until a month is selected and does not re
   assert.equal(shown,'old');
   assert.equal(reads.length,2);
   assert.deepEqual(c.payments,[{firebaseDocId:'global'}]);
+});
+
+test('payment round shares pending month reads, reuses cached months and reloads before writes', async () => {
+  let month = '';
+  const label = {};
+  const reads = [];
+  const globals = [{firebaseDocId:'unrelated'}];
+  const c = vm.createContext({
+    payments:globals, isQuotaOptimizedLoadingEnabled:()=>true, isStaffTabVisible:()=>true,
+    canUseAdminTabOperation:()=>true, requireStaffTabData:()=>true, firebaseReady:true, db:{},
+    firebaseUser:{uid:'finance'}, studentDataSessionVersion:1, isCurrentStudentSession:()=>false,
+    getSelectedPaymentRecordMonth:()=>month, getElement:()=>label, firestoreQuotaBlocked:false,
+    readAdminPaymentReviewMonth:(selected, isCurrent, options)=>{
+      assert.equal(options.forRound,true);
+      return new Promise((resolve,reject)=>reads.push({selected,resolve,reject}));
+    },
+    renderPaymentRecordPreview(){}, markFirestoreQuotaExceeded(){}, console:{warn(){}}
+  });
+  vm.runInContext(html.match(/^    let adminPaymentRoundScope = .*;$/m)[0],c);
+  for (const name of ['getAdminPaymentRoundData','loadAdminPaymentRound','getAdminPaymentRoundDataForWrite','resetAdminPaymentRound']) {
+    vm.runInContext(source(name),c);
+  }
+  await c.loadAdminPaymentRound(month);
+  assert.equal(reads.length,0);
+  month = 'ตุลาคม 2569';
+  const october = c.loadAdminPaymentRound(month);
+  const repeatOctober = c.loadAdminPaymentRound(month);
+  month = 'พฤศจิกายน 2569';
+  const november = c.loadAdminPaymentRound(month);
+  await Promise.resolve();
+  assert.deepEqual(reads.map(read=>read.selected), ['ตุลาคม 2569','พฤศจิกายน 2569']);
+  const data = id => ({payments:[{firebaseDocId:id}], paymentBundles:[], loadedAt:Date.now()});
+  reads[1].resolve(data('nov'));
+  await november;
+  reads[0].resolve(data('oct'));
+  await Promise.all([october, repeatOctober]);
+  assert.equal(c.getAdminPaymentRoundData(month).payments[0].firebaseDocId,'nov');
+  month = 'ตุลาคม 2569';
+  assert.equal((await c.loadAdminPaymentRound(month)).payments[0].firebaseDocId,'oct');
+  assert.equal(reads.length,2);
+  const beforeWrite = c.getAdminPaymentRoundDataForWrite(month);
+  await Promise.resolve();
+  reads[2].reject(new Error('offline'));
+  await assert.rejects(beforeWrite,/โหลดข้อมูลการเงินให้สำเร็จ/);
+  assert.equal(c.getAdminPaymentRoundData(month),null);
+  assert.deepEqual(c.payments,[{firebaseDocId:'unrelated'}]);
+  c.resetAdminPaymentRound();
+  assert.equal(c.getAdminPaymentRoundData('พฤศจิกายน 2569'),null);
 });
 
 test('payment decision reads the actual document and cannot overwrite a concurrently approved bill',async()=>{

@@ -8,6 +8,90 @@ const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
 const start = html.indexOf('    async function loadCourseEnrollmentsForStudentPage(');
 const end = html.indexOf('    async function loadGradePromotionPreview(', start);
 
+test('the student roster archives and restores the original document without changing its course or identities', async () => {
+  const start = html.indexOf('    async function setAdminStudentArchived(');
+  const end = html.indexOf('    function clearStudentForm(', start);
+  const student = { id: 's1', authUid: 'u1', memberId: 'm1', courseId: 'math', learningStatus: 'พักเรียน', status: 'active' };
+  const registry = { ...student };
+  const patched = [];
+  const messages = [];
+  const context = {
+    students: [student], firebaseReady: true, firebaseUser: { uid: 'admin' },
+    studentDataSessionVersion: 1, hasPermission: () => true, confirm: () => true,
+    getStudentRecordDocId: s => s?.id, getStudentDisplayName: s => s.memberId,
+    getStudentLearningStatus: s => s.learningStatus,
+    normalizeStudentAccountStatus: s => s.learningStatus === 'ลาออก' ? 'inactive' : 'active',
+    getThaiMonthFromDate: () => 'พฤศจิกายน 2569', getLocalDateString: () => '2026-11-30',
+    firebase: { firestore: { FieldValue: { serverTimestamp: () => 123 } } },
+    db: {
+      collection: name => ({ doc: id => name + '/' + id }),
+      runTransaction: task => task({
+        get: async ref => {
+          assert.equal(ref, 'students/s1');
+          return { exists: true, data: () => ({ ...registry }) };
+        },
+        update: (ref, patch) => {
+          assert.equal(ref, 'students/s1');
+          patched.push(patch);
+          Object.assign(registry, patch);
+        }
+      })
+    },
+    mergeStudentEntityRecords: ([saved]) => Object.assign(student, saved),
+    rebuildStudentLookupMap() {}, invalidateAdminStudentPages() {}, renderAdminStudents() {},
+    renderAdminDashboard() {}, addActivityLog() {}, markFirestoreQuotaExceeded() {},
+    alert: message => messages.push(message)
+  };
+  vm.createContext(context);
+  vm.runInContext(html.slice(start, end), context);
+  await context.setAdminStudentArchived('s1', 'true');
+  await context.setAdminStudentArchived('s1', 'true');
+  assert.equal(registry.learningStatus, 'ลาออก');
+  assert.equal(registry.courseId, 'math');
+  assert.equal(patched.length, 1);
+  await context.setAdminStudentArchived('s1', 'false');
+  assert.equal(student.archived, false);
+  assert.equal(registry.learningStatus, 'พักเรียน');
+  assert.equal(registry.memberId, 'm1');
+  assert.equal(registry.authUid, 'u1');
+  assert.equal(registry.courseId, 'math');
+  assert.equal(patched.length, 2);
+  assert.match(messages.at(-1), /เปิดใช้งานนักเรียนอีกครั้งสำเร็จ/);
+
+  Object.assign(registry, { archived: true, learningStatus: 'ลาออก', courseId: null, withdrawnCourseId: 'legacy-math', withdrawnCourse: 'Math' });
+  await context.setAdminStudentArchived('s1', 'false');
+  assert.equal(registry.learningStatus, 'เรียนอยู่');
+  assert.equal(registry.courseId, 'legacy-math');
+  assert.equal(registry.authUid, 'u1');
+});
+
+test('queued Auth cleanup skips archived students and follows legacy profile links', async () => {
+  const functions = fs.readFileSync(path.join(__dirname, '../functions/index.js'), 'utf8');
+  const start = functions.indexOf('async function shouldSkipAuthCleanup(');
+  const end = functions.indexOf('\n}', start) + 2;
+  const snapshot = data => ({ exists: !!data, data: () => data });
+  const profile = { role: 'student', linkedStudentIds: ['legacy-doc'] };
+  const documents = { users: { u1: profile }, students: { 'legacy-doc': { archived: true } }, teachers: {} };
+  const context = vm.createContext({
+    db: {
+      collection: name => ({
+        doc: id => ({ get: async () => snapshot(documents[name][id]) }),
+        where: (field, op, value) => {
+          const docs = Object.values(documents[name]).filter(doc => doc[field] === value).map(snapshot);
+          const query = { limit: () => query, get: async () => ({ docs, empty: !docs.length }) };
+          return query;
+        }
+      })
+    }
+  });
+  vm.runInContext(functions.slice(start, end), context);
+  assert.match(await context.shouldSkipAuthCleanup('u1', 'staff'), /ยังผูกกับข้อมูลนักเรียน/);
+  documents.students['legacy-doc'] = { deleted: true };
+  assert.equal(await context.shouldSkipAuthCleanup('u1', 'staff'), '');
+  documents.students['legacy-uid-only'] = { uid: 'u1', archived: false };
+  assert.match(await context.shouldSkipAuthCleanup('u1', 'staff'), /ยังผูกกับข้อมูลนักเรียน/);
+});
+
 function setup(failField) {
   const requests = [], pending = [];
   const student = { id: 's1', authUid: 'u1', memberId: 'm1', name: 'นักเรียน' };

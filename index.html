@@ -6994,12 +6994,16 @@
                   <div class="form-row">
                     <div>
                       <label>เดือนที่กำลังตั้งราคา</label>
-                      <select id="paymentPriceMonthSelect" onchange="renderPaymentCoursePriceSettings(); renderPaymentRecordPreview()"></select>
+                      <select id="paymentPriceMonthSelect" onchange="changePaymentRoundMonth()"></select>
                     </div>
                   </div>
                   <div class="test-actions">
                     <button class="btn btn-blue" type="button" onclick="useDefaultCoursePricesForSelectedMonth()">ใช้ราคาปกติของคอร์สทั้งหมด</button>
                     <button class="btn btn-dark" type="button" onclick="copyPricesFromPreviousMonth()">คัดลอกราคาจากเดือนก่อน</button>
+                  </div>
+                  <div class="test-actions">
+                    <button class="btn btn-dark" type="button" onclick="refreshAdminPaymentRound()">โหลดข้อมูลเดือนนี้ใหม่</button>
+                    <span id="paymentRoundLoadStatus" role="status" aria-live="polite"></span>
                   </div>
                   <p id="paymentCoursePriceResult" style="margin-top:10px; font-weight:bold;"></p>
                   <div class="table-wrap" style="margin-top:14px;">
@@ -12052,7 +12056,7 @@
       'admin-online-class': ['courses', 'onlineRooms', 'onlineDocuments'],
       'admin-online-documents': ['courses', 'onlineDocuments'],
       'admin-video': ['courses', 'onDemandClips'],
-      'admin-payment-round': ['paymentMonths', 'students', 'courses', 'courseEnrollments', 'payments', 'receipts', 'paymentBundles'],
+      'admin-payment-round': ['paymentMonths', 'students', 'courses', 'courseEnrollments'],
       'admin-payment': [],
       'admin-tuition-notices': [],
       'admin-private-lesson-billing': ['payments', 'monthlyPlanSessions'],
@@ -12100,6 +12104,7 @@
       if (typeof resetTuitionNoticeScope === 'function') resetTuitionNoticeScope();
       if (typeof resetAdminReceiptScope === 'function') resetAdminReceiptScope();
       if (typeof resetAdminPaymentReview === 'function') resetAdminPaymentReview();
+      if (typeof resetAdminPaymentRound === 'function') resetAdminPaymentRound();
       if (typeof resetFinanceSummaryScope === 'function') resetFinanceSummaryScope();
       if (typeof studentDisplayLoads !== 'undefined') studentDisplayLoads.clear();
       attendanceCourseRosterLoadedForUid = '';
@@ -12983,92 +12988,6 @@
         markFinanceSummaryDataStale('payments');
       }
 
-    }
-
-    async function hardDeleteFirebaseDocument(collectionName, item) {
-      if (!firebaseReady || !db || !item) throw new Error('Firebase ยังไม่พร้อมใช้งาน');
-      if (PRODUCTION_MODE && !firebaseUser) throw new Error('กรุณาเข้าสู่ระบบก่อนลบข้อมูล');
-      const docId = String(item.firebaseDocId || item.id || '').trim();
-      if (!docId) throw new Error('ไม่พบรหัสเอกสารที่ต้องลบ');
-      await db.collection(collectionName).doc(docId).delete();
-    }
-
-    async function deleteStudentUserProfileDocument(student) {
-      if (!firebaseReady || !db || !student) return;
-      const uid = String(student.authUid || student.uid || '').trim();
-      if (!uid) return;
-      await db.collection('users').doc(uid).delete();
-    }
-
-    async function recalibrateMemberCounterAfterHardDelete(student) {
-      if (!PRODUCTION_MODE || !firebaseReady || !db || !student) return false;
-      const parts = getMemberRunningFromId(student.memberId || student.studentId || '');
-      if (!parts || !parts.prefix || !parts.running) return false;
-      const counterId = 'memberIds_' + parts.prefix;
-      const nextCurrent = getMaxMemberRunningByPrefix(parts.prefix, student);
-      try {
-        await db.runTransaction(async function(transaction) {
-          const ref = db.collection('counters').doc(counterId);
-          const snapshot = await transaction.get(ref);
-          const current = snapshot.exists ? Number(snapshot.data().current || 0) || 0 : 0;
-          if (current <= nextCurrent || current !== parts.running) return;
-          transaction.set(ref, {
-            current: nextCurrent,
-            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-            updatedBy: firebaseUser && firebaseUser.uid ? firebaseUser.uid : ''
-          }, { merge: true });
-        });
-        return true;
-      } catch (error) {
-        console.warn('recalibrateMemberCounterAfterHardDelete failed:', error && (error.code || error.message));
-        return false;
-      }
-    }
-
-    function buildStudentAuthCleanupQueueData(student, source, olderThanDays) {
-      if (!student || !student.authUid) return null;
-      const days = Number.isFinite(Number(olderThanDays)) ? Math.max(0, Number(olderThanDays)) : 30;
-      const deletedAt = new Date();
-      const eligibleAfter = new Date(deletedAt.getTime() + days * 24 * 60 * 60 * 1000);
-      return {
-        uid: String(student.authUid),
-        email: student.email || buildLocalEmailFromPhone(student.phone || ''),
-        role: 'student',
-        studentName: student.name || '',
-        memberId: student.memberId || student.studentId || '',
-        phone: student.phone || '',
-        source: source || 'delete_student',
-        status: 'queued',
-        deletedAt: firebase.firestore.Timestamp.fromDate(deletedAt),
-        eligibleAfter: firebase.firestore.Timestamp.fromDate(eligibleAfter),
-        queuedByUid: firebaseUser ? firebaseUser.uid : '',
-        queuedByName: getElement('profileName') ? getElement('profileName').textContent : '',
-        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-      };
-    }
-
-    async function queueStudentAuthCleanup(student, source, olderThanDays) {
-      if (!firebaseReady || !db || !student || !student.authUid) return false;
-      const data = buildStudentAuthCleanupQueueData(student, source, olderThanDays);
-      if (!data) return false;
-      await db.collection('authCleanupQueue').doc(String(student.authUid)).set(data, { merge: true });
-      return true;
-    }
-
-    async function queueStudentAuthCleanupForStudents(studentList, source, olderThanDays) {
-      const items = (studentList || []).filter(function(student) { return student && student.authUid; });
-      let queued = 0;
-      for (let i = 0; i < items.length; i += 450) {
-        const batch = db.batch();
-        items.slice(i, i + 450).forEach(function(student) {
-          const data = buildStudentAuthCleanupQueueData(student, source, olderThanDays);
-          if (!data) return;
-          batch.set(db.collection('authCleanupQueue').doc(String(student.authUid)), data, { merge: true });
-          queued += 1;
-        });
-        await batch.commit();
-      }
-      return queued;
     }
 
     async function seedCollectionIfEmpty(collectionName, localArray) {
@@ -14227,34 +14146,6 @@
       const numbers = students
         .filter(function(s) { return String(s.memberId || '').indexOf(parts.prefix) === 0; })
         .map(function(s) { return Number(String(s.memberId || '').replace(parts.prefix, '')) || 0; });
-      return numbers.length ? Math.max.apply(null, numbers) : 0;
-    }
-
-    function getMemberRunningFromId(memberId) {
-      const text = String(memberId || '').trim();
-      const match = text.match(/^(\d{3})(\d{4})$/);
-      if (!match) return null;
-      return { prefix: match[1], running: Number(match[2]) || 0 };
-    }
-
-    function getMaxMemberRunningByPrefix(prefix, excludedStudent) {
-      const excludeKeys = [
-        excludedStudent && excludedStudent.id,
-        excludedStudent && excludedStudent.firebaseDocId
-      ].map(function(value) { return String(value || '').trim(); }).filter(Boolean);
-      const numbers = (students || [])
-        .filter(function(s) {
-          if (!s) return false;
-          const keys = [s.id, s.firebaseDocId, s.authUid, s.memberId, s.studentId]
-            .map(function(value) { return String(value || '').trim(); })
-            .filter(Boolean);
-          if (keys.some(function(key) { return excludeKeys.includes(key); })) return false;
-          return String(s.memberId || s.studentId || '').indexOf(prefix) === 0;
-        })
-        .map(function(s) {
-          const parts = getMemberRunningFromId(s.memberId || s.studentId || '');
-          return parts && parts.prefix === prefix ? parts.running : 0;
-        });
       return numbers.length ? Math.max.apply(null, numbers) : 0;
     }
 
@@ -19132,6 +19023,7 @@
       if (tabId === 'admin-payment-round') {
         safeRun(initializeThaiMonthYearPickers, 'month-year-pickers-payment-round');
         safeRun(renderPaymentMonths, 'payment-months');
+        loadAdminPaymentRound(getSelectedPaymentRecordMonth());
         safeRun(updatePaymentSummary, 'payment-summary');
       }
       if (tabId === 'admin-payment') {
@@ -19507,6 +19399,11 @@
     }
 
     function renderAdminStudentActions(s) {
+      if (s.archived === true) {
+        return '<div class="row-action-stack">' +
+          '<button class="btn btn-blue" type="button" onclick="' + actionCall('showStudentProfileDetail', s.id) + '">ดูข้อมูล</button>' +
+          '<button class="btn btn-green" type="button" onclick="' + actionCall('setAdminStudentArchived', s.id, false) + '">เปิดใช้งานอีกครั้ง</button></div>';
+      }
       const pendingEnrollments = getStudentCourseEnrollments(s, { currentOnly: true }).filter(function(enrollment) { return enrollment.courseStatus === 'รออนุมัติคอร์ส'; });
       const approvalBtns = pendingEnrollments.map(function(enrollment) {
         const course = getCourseForEnrollment(enrollment);
@@ -19529,8 +19426,7 @@
         '<button class="btn btn-dark" type="button" onclick="' + actionCall('downloadStudentApplicationPdfAdmin', s.id) + '">PDF</button>' +
         '<button class="btn btn-dark" type="button" onclick="' + actionCall('openResetStudentPassword', s.id) + '">Reset รหัสผ่าน</button>' +
         '<button class="btn btn-dark" type="button" onclick="' + actionCall('copyStudentLoginInfoById', s.id) + '">คัดลอกข้อมูลเข้าสู่ระบบ</button>' +
-        '<button class="btn btn-red" type="button" onclick="' + actionCall('deleteStudent', s.id) + '">ลบ</button>' +
-        '<button class="btn btn-red" type="button" onclick="' + actionCall('deleteStudentHistoryPermanently', s.id) + '">ลบประวัติ</button>' +
+        '<button class="btn btn-red" type="button" onclick="' + actionCall('setAdminStudentArchived', s.id, true) + '">ปิดใช้งาน / ลาออก</button>' +
       '</div>';
     }
 
@@ -21907,25 +21803,65 @@
       );
     }
 
-    async function deleteStudent(id) {
-      const index = students.findIndex(function(item) { return String(item.id) === String(id); });
-      if (index === -1) return;
-      const name = students[index].name;
-      if (!confirm('ต้องการลบนักเรียน ' + name + ' ใช่หรือไม่?\n\nระบบจะลบข้อมูลในเว็บ/Firestore และเพิ่มคิวล้าง Firebase Auth ภายหลัง')) return;
-      const item = students[index];
+    async function setAdminStudentArchived(id, archived) {
+      if (!hasPermission('admin.students') || !firebaseReady || !firebaseUser || !db) return;
+      archived = archived === true || archived === 'true';
+      const student = students.find(function(item) { return String(item.id) === String(id); });
+      const docId = getStudentRecordDocId(student);
+      if (!docId) return;
+      const action = archived ? 'ปิดใช้งานนักเรียน' : 'เปิดใช้งานนักเรียนอีกครั้ง';
+      if (!confirm(action + ' ' + getStudentDisplayName(student) + ' ใช่หรือไม่?')) return;
+
+      const uid = firebaseUser.uid;
+      const session = studentDataSessionVersion;
       try {
-        await queueStudentAuthCleanup(item, 'delete_student', 30);
-      } catch (queueError) {
-        console.error('queue student auth cleanup error:', queueError);
-        alert('บันทึกคิวล้าง Firebase Auth ไม่สำเร็จ ระบบจะยังไม่ลบนักเรียนเพื่อความปลอดภัย: ' + (queueError.message || queueError.code || 'ไม่ทราบสาเหตุ'));
-        return;
+        const ref = db.collection('students').doc(docId);
+        const saved = await db.runTransaction(async function(transaction) {
+          const snapshot = await transaction.get(ref);
+          if (!snapshot.exists || snapshot.data().deleted === true) throw new Error('ไม่พบข้อมูลนักเรียน');
+          if (firebaseUser?.uid !== uid || studentDataSessionVersion !== session || !hasPermission('admin.students')) throw new Error('เซสชันเจ้าหน้าที่เปลี่ยนแล้ว');
+          const current = snapshot.data();
+          if ((current.archived === true) === archived) return current;
+          const previous = archived ? getStudentLearningStatus(current) : current.learningStatusBeforeArchive;
+          const learningStatus = archived ? 'ลาออก' : ['พักเรียน', 'จบคอร์ส'].includes(previous) ? previous : 'เรียนอยู่';
+          const now = new Date();
+          const nowText = now.toLocaleString('th-TH');
+          const patch = {
+            archived: archived,
+            learningStatus: learningStatus,
+            learningStatusBeforeArchive: archived ? previous : '',
+            status: normalizeStudentAccountStatus({ learningStatus: learningStatus }),
+            statusChangedAtText: nowText,
+            statusChangedAtMonth: getThaiMonthFromDate(getLocalDateString(now)),
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+            updatedBy: uid
+          };
+          if (archived) {
+            patch.archivedAtText = nowText;
+          } else if (!previous && !current.courseId && current.withdrawnCourseId) {
+            // Older archive records kept the previous course in the withdrawal fields.
+            patch.courseId = current.withdrawnCourseId;
+            patch.course = current.withdrawnCourse || '';
+            patch.courseStatus = current.withdrawnCourseStatus || '';
+            patch.courseAccess = current.withdrawnCourseAccess || '-';
+          }
+          transaction.update(ref, patch);
+          return Object.assign({}, current, patch);
+        });
+        if (firebaseUser?.uid !== uid || studentDataSessionVersion !== session) return;
+        const record = Object.assign({ id: id }, saved, { firebaseDocId: docId });
+        mergeStudentEntityRecords([record]);
+        rebuildStudentLookupMap();
+        invalidateAdminStudentPages();
+        renderAdminStudents();
+        renderAdminDashboard();
+        addActivityLog(action, getStudentDisplayName(record) + ' · ' + (record.memberId || record.studentId || '-'));
+        alert(action + 'สำเร็จ');
+      } catch (error) {
+        markFirestoreQuotaExceeded(error);
+        console.error('student archive update failed:', error);
+        alert(action + 'ไม่สำเร็จ: ' + (error.message || 'กรุณาลองใหม่'));
       }
-      await deleteFirebaseDocument('students', item);
-      students.splice(index, 1);
-      addActivityLog('ลบนักเรียน', name);
-      renderAdminStudents();
-      getElement('studentSaveResult').textContent = 'ลบนักเรียน ' + name + ' ออกจากระบบเว็บแล้ว และเพิ่มคิวล้าง Firebase Auth ภายหลัง';
-      getElement('studentSaveResult').style.color = '#dc2626';
     }
 
     function clearStudentForm(clearMessage) {
@@ -36606,8 +36542,7 @@
       const select = getElement('paymentPriceMonthSelect');
       if (select) select.value = month;
       setThaiMonthYearPickerValue('newPaymentMonth', month, 'text');
-      renderPaymentCoursePriceSettings();
-      renderPaymentRecordPreview();
+      changePaymentRoundMonth();
       const box = getElement('paymentCoursePriceTableBody');
       if (box) box.closest('.table-wrap').scrollIntoView({ behavior: 'smooth' });
     }
@@ -36692,28 +36627,29 @@
     }
 
     async function saveStudentMonthPriceOverride(monthStr, studentId, amount) {
-      const item = getPaymentMonthItem(monthStr);
-      if (!item) return;
       const student = findStudentByIdentityKey(studentId);
-      const payment = student ? findPaymentForStudentMonth(student, monthStr) : null;
-      if (payment && !canAdjustPaymentAmount(payment)) {
-        renderPaymentRecordPreview('รายการนี้มีสลิป/ชำระแล้ว/อยู่ในยอดรวม จึงแก้ยอดเรียกเก็บไม่ได้', true);
-        return;
-      }
-      if (!item.studentPrices) item.studentPrices = {};
-      const priceKey = student ? getPrimaryStudentIdentityKey(student) : String(studentId || '').trim();
-      if (!priceKey) return;
       const numAmt = Number(amount) || 0;
-      if (numAmt > 0) {
-        item.studentPrices[priceKey] = numAmt;
-      } else {
-        getStudentIdentityKeys(student || { id: studentId }).forEach(function(key) {
-          delete item.studentPrices[key];
-        });
-      }
       try {
+        const entry = await getAdminPaymentRoundDataForWrite(monthStr);
+        const item = getPaymentMonthItem(monthStr);
+        if (!item) return;
+        const payment = student ? findPaymentForStudentMonth(student, monthStr, entry) : null;
+        if (payment && !canAdjustPaymentAmount(payment, entry.paymentBundles)) {
+          renderPaymentRecordPreview('รายการนี้มีสลิป/ชำระแล้ว/อยู่ในยอดรวม จึงแก้ยอดเรียกเก็บไม่ได้', true);
+          return;
+        }
+        if (!item.studentPrices) item.studentPrices = {};
+        const priceKey = student ? getPrimaryStudentIdentityKey(student) : String(studentId || '').trim();
+        if (!priceKey) return;
+        if (numAmt > 0) {
+          item.studentPrices[priceKey] = numAmt;
+        } else {
+          getStudentIdentityKeys(student || { id: studentId }).forEach(function(key) {
+            delete item.studentPrices[key];
+          });
+        }
         await setFirebaseDocument('paymentMonths', item);
-        const syncResult = await syncStudentMonthPriceOverrideToPayment(monthStr, studentId);
+        const syncResult = await syncStudentMonthPriceOverrideToPayment(monthStr, studentId, entry);
         let message = numAmt > 0 ? 'บันทึกยอดพิเศษแล้ว' : 'ล้างยอดพิเศษแล้ว ใช้ราคาปกติ';
         let isError = false;
         if (syncResult.status === 'updated') {
@@ -36729,15 +36665,29 @@
           isError = true;
         }
         renderPaymentRecordPreview(message, isError);
-      } catch(e) { console.error('saveStudentMonthPriceOverride error:', e); }
+      } catch (error) {
+        renderPaymentRecordPreview(error.message || 'บันทึกยอดพิเศษไม่สำเร็จ', true);
+      }
     }
 
-    function canAdjustPaymentAmount(payment) {
+    async function savePaymentRoundRecords(month, studentIds, saveCoursePrices) {
+      if (savePaymentRoundRecords.saving) throw new Error('กำลังบันทึกรายการชำระ กรุณารอให้เสร็จก่อน');
+      savePaymentRoundRecords.saving = true;
+      try {
+        const entry = await getAdminPaymentRoundDataForWrite(month);
+        if (saveCoursePrices) await savePaymentCoursePricesForMonth(month);
+        return await createOrUpdateMonthlyPaymentRecordsForMonth(month, studentIds, entry);
+      } finally {
+        savePaymentRoundRecords.saving = false;
+      }
+    }
+
+    function canAdjustPaymentAmount(payment, bundleRecords) {
       if (!payment) return false;
-      if (getPaymentInstallmentSatang(payment) > 0) return canRecordPaymentInstallment(payment);
-      if (!isPaymentRecordUpdatable(payment)) return false;
+      if (getPaymentInstallmentSatang(payment) > 0) return canRecordPaymentInstallment(payment, bundleRecords);
+      if (!isPaymentRecordUpdatable(payment, bundleRecords)) return false;
       if (payment.receiptId || payment.receiptNo || payment.receiptStatus) return false;
-      if (isPaymentInActiveBundle(payment)) return false;
+      if (isPaymentInActiveBundle(payment, bundleRecords)) return false;
       return true;
     }
 
@@ -36782,16 +36732,18 @@
       appendPaymentAdminNote(payment, noteText);
     }
 
-    async function syncStudentMonthPriceOverrideToPayment(monthStr, studentId) {
+    async function syncStudentMonthPriceOverrideToPayment(monthStr, studentId, entry) {
       const student = findStudentByIdentityKey(studentId);
       if (!student) return { status: 'no-student' };
-      const payment = findPaymentForStudentMonth(student, monthStr);
+      const payment = findPaymentForStudentMonth(student, monthStr, entry);
       if (!payment) return { status: 'no-payment' };
-      if (!canAdjustPaymentAmount(payment)) return { status: 'locked' };
+      if (!canAdjustPaymentAmount(payment, entry.paymentBundles)) return { status: 'locked' };
       const finalAmount = getExpectedPaymentAmountForStudent(student, monthStr);
       const noteText = 'Admin ปรับยอดค่าเรียนรายบุคคล ' + (student.name || payment.student || '-') + ' · ' + monthStr + ' · ' + formatPrice(finalAmount);
-      applyDirectPaymentAmount(payment, finalAmount, noteText);
-      await setFirebaseDocument('payments', payment);
+      const updated = Object.assign({}, payment);
+      applyDirectPaymentAmount(updated, finalAmount, noteText);
+      await setFirebaseDocument('payments', updated);
+      Object.assign(payment, updated);
       addActivityLog('ปรับยอดค่าเรียนรายบุคคล', (student.name || payment.student || '-') + ' · ' + monthStr + ' · ' + formatPrice(finalAmount));
       return { status: 'updated', payment: payment };
     }
@@ -36925,14 +36877,13 @@
         return;
       }
       try {
-        await savePaymentCoursePricesForMonth(month);
-        const paymentCounts = await createOrUpdateMonthlyPaymentRecordsForMonth(month);
-        const paymentSummary = 'บันทึกยอดและสร้างรายการเรียกเก็บเรียบร้อย: สร้าง ' + paymentCounts.created + ' รายการ, อัปเดต ' + paymentCounts.updated + ' รายการ, ข้าม ' + paymentCounts.skipped + ' รายการ';
-        if (result) { result.textContent = paymentSummary; result.style.color = '#16a34a'; }
+        const paymentCounts = await savePaymentRoundRecords(month, undefined, true);
+        const paymentSummary = formatMonthlyPaymentSaveSummary(paymentCounts);
+        if (result) { result.textContent = paymentSummary; result.style.color = paymentCounts.failed.length ? '#b45309' : '#16a34a'; }
         renderPaymentMonths();
         renderPaymentTable();
         renderAdminDashboard();
-        renderPaymentRecordPreview(paymentSummary);
+        renderPaymentRecordPreview(paymentSummary, paymentCounts.failed.length > 0);
         updateStudentSelectedPaymentMonth();
         updateStudentCourseDisplay();
         renderDashboardPaymentSummary();
@@ -36971,7 +36922,7 @@
         const select = getElement('paymentPriceMonthSelect');
         if (select) select.value = month;
         setThaiMonthYearPickerValue('newPaymentMonth', month, 'text');
-        renderPaymentCoursePriceSettings();
+        changePaymentRoundMonth();
         renderPaymentRecordPreview(createdNew ? 'เตรียมรอบชำระเงินแล้ว เติมราคาปกติจากคอร์สให้แล้ว' : 'โหลดรอบชำระเงินเดิมแล้ว แก้ราคาได้ทันที');
         updateStudentSelectedPaymentMonth();
         renderDashboardPaymentSummary();
@@ -37148,6 +37099,7 @@
       paymentMonths.splice(index, 1);
       renderPaymentMonths();
       const result = getElement('paymentMonthResult');
+      loadAdminPaymentRound(getSelectedPaymentRecordMonth());
       if (result) {
         result.textContent = 'ลบเดือนชำระเงินออกจาก Firestore เรียบร้อย';
         result.style.color = '#dc2626';
@@ -37241,6 +37193,99 @@
       return getCourseByStudentOrName(studentRecord, courseName || paymentRecord.course || paymentRecord.courseName || studentRecord.course || studentRecord.courseName || '');
     }
 
+    let adminPaymentRoundScope = { cache: new Map(), pending: new Map() };
+
+    function resetAdminPaymentRound() {
+      adminPaymentRoundScope = { cache: new Map(), pending: new Map() };
+      const label = getElement('paymentRoundLoadStatus');
+      if (label) label.textContent = '';
+    }
+
+    function getAdminPaymentRoundData(month) {
+      if (!isQuotaOptimizedLoadingEnabled()) return { payments: payments, paymentBundles: paymentBundles };
+      return adminPaymentRoundScope.cache.get(month) || null;
+    }
+
+    function changePaymentRoundMonth() {
+      renderPaymentCoursePriceSettings();
+      loadAdminPaymentRound(getSelectedPaymentRecordMonth());
+    }
+
+    async function refreshAdminPaymentRound() {
+      if (!canUseAdminTabOperation('admin-payment-round')) return;
+      if (isQuotaOptimizedLoadingEnabled()) {
+        await loadAdminPaymentRound(getSelectedPaymentRecordMonth(), true);
+      } else {
+        try {
+          await ensureStaffCollections(getStaffTabCollections('admin-payment-round'), { force: true });
+          if (isStaffTabVisible('admin-payment-round')) renderPaymentMonths();
+        } catch (error) {
+          renderPaymentRecordPreview(error.message || 'โหลดข้อมูลการเงินไม่สำเร็จ', true);
+        }
+      }
+    }
+
+    async function loadAdminPaymentRound(month, force, forWrite) {
+      if (!isQuotaOptimizedLoadingEnabled()) return getAdminPaymentRoundData(month);
+      if (!isStaffTabVisible('admin-payment-round') || !canUseAdminTabOperation('admin-payment-round') ||
+          !firebaseReady || !db || !firebaseUser || isCurrentStudentSession() || !month || month === 'ทั้งหมด') return null;
+      const state = adminPaymentRoundScope, uid = firebaseUser.uid, session = studentDataSessionVersion;
+      const isCurrent = function() {
+        return state === adminPaymentRoundScope && firebaseUser?.uid === uid &&
+          studentDataSessionVersion === session && canUseAdminTabOperation('admin-payment-round');
+      };
+      const show = function(message) {
+        if (!isCurrent() || !isStaffTabVisible('admin-payment-round') || getSelectedPaymentRecordMonth() !== month) return;
+        const label = getElement('paymentRoundLoadStatus');
+        if (label) label.textContent = message;
+        if (!forWrite) renderPaymentRecordPreview();
+      };
+      const cached = state.cache.get(month);
+      if (!force && cached && Date.now() - cached.loadedAt < 60000) { show(''); return cached; }
+      if (firestoreQuotaBlocked) { show(getFirestoreQuotaExceededMessage()); return null; }
+      show('กำลังโหลดข้อมูลการเงินของเดือนที่เลือก…');
+      let task = state.pending.get(month);
+      if (!task) {
+        task = Promise.resolve().then(async function() {
+          if (!isCurrent()) return null;
+          const entry = await readAdminPaymentReviewMonth(month, isCurrent, { forRound: true });
+          if (!entry || !isCurrent()) return null;
+          if (firestoreQuotaBlocked) throw new Error(getFirestoreQuotaExceededMessage());
+          state.cache.delete(month);
+          state.cache.set(month, entry);
+          if (state.cache.size > 5) {
+            const selectedMonth = getSelectedPaymentRecordMonth();
+            state.cache.delete(Array.from(state.cache.keys()).find(function(key) { return key !== selectedMonth; }));
+          }
+          return entry;
+        }).catch(function(error) {
+          if (isCurrent()) {
+            markFirestoreQuotaExceeded(error);
+            state.cache.delete(month);
+            console.warn('payment round month load failed:', error);
+          }
+          return null;
+        }).finally(function() { state.pending.delete(month); });
+        state.pending.set(month, task);
+      }
+      const data = await task;
+      if (!isCurrent()) return null;
+      show(data ? '' : 'โหลดข้อมูลการเงินไม่สำเร็จ กรุณากดโหลดข้อมูลเดือนนี้ใหม่');
+      return data;
+    }
+
+    async function getAdminPaymentRoundDataForWrite(month) {
+      if (!isStaffTabVisible('admin-payment-round') || !canUseAdminTabOperation('admin-payment-round') ||
+          getSelectedPaymentRecordMonth() !== month || !requireStaffTabData('admin-payment-round')) {
+        throw new Error('กรุณาเลือกเดือนและโหลดข้อมูลการเงินให้สำเร็จก่อนทำรายการ');
+      }
+      const entry = await loadAdminPaymentRound(month, true, true);
+      if (!entry || !isStaffTabVisible('admin-payment-round') || getSelectedPaymentRecordMonth() !== month) {
+        throw new Error('กรุณาเลือกเดือนและโหลดข้อมูลการเงินให้สำเร็จก่อนทำรายการ');
+      }
+      return entry;
+    }
+
     let adminPaymentReview = { cache: new Map(), pending: new Map(), months: new Set(), active: null, selected: '' };
 
     function resetAdminPaymentReview() {
@@ -37286,25 +37331,26 @@
       filterPaymentStatusByMonth();
     }
 
-    async function readAdminPaymentReviewMonth(month, isCurrent) {
+    async function readAdminPaymentReviewMonth(month, isCurrent, options) {
+      const forRound = options?.forRound === true;
       const all = month === 'ทั้งหมด';
       const months = db.collection('paymentMonths');
       const bundleCollection = db.collection('paymentBundles');
       const [records, rounds] = await Promise.all([
-        readTuitionNoticePayments(month),
-        readReceiptQueryRows([all ? months : months.where('month', '==', month)], isCurrent)
+        readTuitionNoticePayments(month, forRound ? getPaymentRoundRecordMonth : undefined),
+        forRound ? Promise.resolve([]) : readReceiptQueryRows([all ? months : months.where('month', '==', month)], isCurrent)
       ]);
       if (!isCurrent()) return null;
       const [linkedReceipts, linkedBundles, byMonthBundles] = await Promise.all([
-        all ? readReceiptQueryRows([db.collection('receipts')], isCurrent) : readTuitionNoticeReceipts(records, isCurrent),
+        all ? readReceiptQueryRows([db.collection('receipts')], isCurrent) : readTuitionNoticeReceipts(records, isCurrent, forRound ? getPaymentRoundRecordMonth : undefined),
         all ? Promise.resolve([]) : readTuitionNoticeBundles(records, isCurrent),
         readReceiptQueryRows([all ? bundleCollection : bundleCollection.where('months', 'array-contains', month)], isCurrent),
-        loadStudentDisplayRecords(records)
+        forRound ? Promise.resolve() : loadStudentDisplayRecords(records)
       ]);
       if (!isCurrent()) return null;
       const bundles = new Map();
       for (const bundle of linkedBundles.concat(byMonthBundles)) bundles.set(String(bundle.firebaseDocId || bundle.id), bundle);
-      applyPaymentRepairsSync(records, linkedReceipts);
+      applyPaymentRepairsSync(records, linkedReceipts, forRound ? getPaymentRoundRecordMonth : undefined);
       return { payments: records, relatedPayments: [], paymentMonths: rounds, receipts: linkedReceipts,
         paymentBundles: Array.from(bundles.values()), loadedAt: Date.now() };
     }
@@ -37506,6 +37552,7 @@
 
     function markPaymentReviewCachesStale() {
       adminPaymentReview.cache.forEach(function(entry) { entry.loadedAt = 0; });
+      adminPaymentRoundScope.cache.forEach(function(entry) { entry.loadedAt = 0; });
     }
 
     function filterPaymentStatusByMonth() {
@@ -37694,11 +37741,15 @@
       return !course || !isCourseCompletedForBilling(course);
     }
 
-    function findPaymentForStudentMonth(student, month) {
-      const m = String(month || '').trim();
-      return payments.find(function(p) {
-        const pMonth = String(p.paymentMonth || p.month || p.billingMonth || '').trim();
-        return isStudentPaymentRecord(student, p) && String(p.courseId || '') === String(student.courseId || '') && pMonth === m;
+    function getPaymentRoundRecordMonth(payment) {
+      return String(payment.paymentMonth || payment.month || payment.billingMonth || '').trim();
+    }
+
+    function findPaymentForStudentMonth(student, month, entry) {
+      if (!student || !entry) return null;
+      return entry.payments.find(function(payment) {
+        return isStudentPaymentRecord(student, payment) && String(payment.courseId || '') === String(student.courseId || '') &&
+          getPaymentRoundRecordMonth(payment) === month;
       }) || null;
     }
 
@@ -37717,14 +37768,14 @@
       });
     }
 
-    function isPaymentRecordUpdatable(payment) {
+    function isPaymentRecordUpdatable(payment, bundleRecords) {
       if (!payment) return false;
       if (getPaymentInstallmentSatang(payment) > 0) return false;
       const status = String(payment.status || payment.paymentStatus || '').trim();
       const slipStatus = String(payment.slipStatus || '').trim();
       if (paymentHasUploadedSlip(payment)) return false;
       if (payment.receiptId || payment.receiptNo || payment.receiptStatus) return false;
-      if (isPaymentInActiveBundle(payment)) return false;
+      if (isPaymentInActiveBundle(payment, bundleRecords)) return false;
       if (status === 'ยกเว้น') return false;
       if (status === 'ชำระแล้ว' || status === 'paid') return false;
       if (status === 'รอตรวจสลิป') return false;
@@ -37733,8 +37784,10 @@
       return status === 'รอชำระเงิน' || status === 'ค้างชำระ';
     }
 
-    async function createOrUpdateMonthlyPaymentRecordsForMonth(month, selectedStudentIds) {
-      if (!month) return { created: 0, updated: 0, skipped: 0 };
+    async function createOrUpdateMonthlyPaymentRecordsForMonth(month, selectedStudentIds, entry) {
+      const failed = [];
+      if (!month) return { created: 0, updated: 0, skipped: 0, failed: failed };
+      if (!entry) throw new Error('กรุณาโหลดข้อมูลการเงินของเดือนที่เลือกก่อนสร้างยอด');
       const selectedSet = Array.isArray(selectedStudentIds) && selectedStudentIds.length
         ? new Set(selectedStudentIds.map(function(id) { return String(id); }))
         : null;
@@ -37746,35 +37799,43 @@
       let skipped = selectedSet ? Math.max(0, selectedSet.size - targetStudents.length) : 0;
 
       for (const student of targetStudents) {
-        const existing = findPaymentForStudentMonth(student, month);
+        const existing = findPaymentForStudentMonth(student, month, entry);
         const listAmount = getExpectedPaymentAmountForStudent(student, month);
+        const label = [student.memberId || student.studentId || student.name, student.course].filter(Boolean).join(' · ');
 
         if (existing) {
           const existingStatus = String(existing.status || existing.paymentStatus || '').trim();
-          if (!isPaymentRecordUpdatable(existing) || existingStatus === 'ชำระแล้ว' || existingStatus === 'paid') {
+          if (!isPaymentRecordUpdatable(existing, entry.paymentBundles) || existingStatus === 'ชำระแล้ว' || existingStatus === 'paid') {
             skipped++;
             continue;
           }
-          existing.originalAmount = listAmount;
-          existing.baseAmount = listAmount;
-          existing.expectedAmount = listAmount;
+          const payment = Object.assign({}, existing, {
+            originalAmount: listAmount,
+            baseAmount: listAmount,
+            expectedAmount: listAmount,
+            studentSelectedMonth: month,
+            updatedAtText: new Date().toLocaleDateString('th-TH'),
+            slipNote: existing.slipNote || 'ปรับยอดชำระเงินตามราคาที่เผยแพร่'
+          });
           if (!existing.discountType || existing.discountType === 'none') {
-            existing.discount = 0;
-            existing.finalAmount = listAmount;
-            existing.amount = listAmount;
-            existing.totalAmount = listAmount;
+            payment.discount = 0;
+            payment.finalAmount = listAmount;
+            payment.amount = listAmount;
+            payment.totalAmount = listAmount;
           } else if (existing.discountType === 'manualHalf') {
-            existing.finalAmount = Math.ceil(listAmount / 2);
-            existing.discount = Math.max(0, listAmount - existing.finalAmount);
-            existing.amount = existing.finalAmount;
-            existing.totalAmount = existing.finalAmount;
+            payment.finalAmount = Math.ceil(listAmount / 2);
+            payment.discount = Math.max(0, listAmount - payment.finalAmount);
+            payment.amount = payment.finalAmount;
+            payment.totalAmount = payment.finalAmount;
           }
-          // manualCustom: preserve finalAmount, only update originalAmount
-          existing.studentSelectedMonth = month;
-          existing.updatedAtText = new Date().toLocaleDateString('th-TH');
-          existing.slipNote = existing.slipNote || 'ปรับยอดชำระเงินตามราคาที่เผยแพร่';
-          try { await setFirebaseDocument('payments', existing); } catch (error) { console.error('update monthly payment firebase error:', error); }
-          updated++;
+          try {
+            await setFirebaseDocument('payments', payment);
+            Object.assign(existing, payment);
+            updated++;
+          } catch (error) {
+            failed.push(label);
+            console.error('update monthly payment firebase error:', error);
+          }
           continue;
         }
 
@@ -37788,12 +37849,22 @@
         payment.adminNote = payment.adminNote || '';
         payment.paymentStatus = 'รอชำระเงิน';
         payment.status = 'รอชำระเงิน';
-        payments.push(payment);
-        try { await setFirebaseDocument('payments', payment); } catch (error) { console.error('create monthly payment firebase error:', error); }
-        created++;
+        try {
+          await setFirebaseDocument('payments', payment);
+          if (!entry.payments.some(function(item) { return getPaymentRecordId(item) === getPaymentRecordId(payment); })) entry.payments.push(payment);
+          created++;
+        } catch (error) {
+          failed.push(label);
+          console.error('create monthly payment firebase error:', error);
+        }
       }
 
-      return { created: created, updated: updated, skipped: skipped };
+      return { created: created, updated: updated, skipped: skipped, failed: failed };
+    }
+
+    function formatMonthlyPaymentSaveSummary(counts) {
+      const summary = 'สร้าง ' + counts.created + ' รายการ · อัปเดต ' + counts.updated + ' รายการ · ข้าม ' + counts.skipped + ' รายการ';
+      return counts.failed.length ? summary + ' · บันทึกไม่สำเร็จ ' + counts.failed.length + ' รายการ กรุณาลองใหม่เฉพาะ ' + counts.failed.join(', ') : summary;
     }
 
     function getSelectedPaymentPreviewStudentIds() {
@@ -37846,15 +37917,14 @@
       }
       saveSelectedPaymentCoursePricesAndRecords._saving = true;
       try {
-        await savePaymentCoursePricesForMonth(month);
-        const paymentCounts = await createOrUpdateMonthlyPaymentRecordsForMonth(month, selectedIds);
-        const paymentSummary = 'บันทึกยอดและสร้างรายการที่เลือกเรียบร้อย: สร้าง ' + paymentCounts.created + ' รายการ, อัปเดต ' + paymentCounts.updated + ' รายการ, ข้าม ' + paymentCounts.skipped + ' รายการ';
+        const paymentCounts = await savePaymentRoundRecords(month, selectedIds, true);
+        const paymentSummary = formatMonthlyPaymentSaveSummary(paymentCounts);
         if (courseResult) { courseResult.textContent = 'บันทึกราคาคอร์สของเดือนนี้แล้ว'; courseResult.style.color = '#16a34a'; }
-        if (result) { result.textContent = paymentSummary; result.style.color = '#16a34a'; }
+        if (result) { result.textContent = paymentSummary; result.style.color = paymentCounts.failed.length ? '#b45309' : '#16a34a'; }
         renderPaymentMonths();
         renderPaymentTable();
         renderAdminDashboard();
-        renderPaymentRecordPreview(paymentSummary);
+        renderPaymentRecordPreview(paymentSummary, paymentCounts.failed.length > 0);
         updateStudentSelectedPaymentMonth();
         updateStudentCourseDisplay();
         renderDashboardPaymentSummary();
@@ -37875,16 +37945,14 @@
       }
       saveSinglePaymentCoursePriceAndRecord._saving = true;
       try {
-        await savePaymentCoursePricesForMonth(month);
-        const paymentCounts = await createOrUpdateMonthlyPaymentRecordsForMonth(month, [studentId]);
-        const student = findStudentByIdentityKey(studentId) || {};
-        const paymentSummary = 'บันทึกยอดรายคนแล้ว: ' + (student.name || 'นักเรียน') + ' · สร้าง ' + paymentCounts.created + ' รายการ, อัปเดต ' + paymentCounts.updated + ' รายการ, ข้าม ' + paymentCounts.skipped + ' รายการ';
+        const paymentCounts = await savePaymentRoundRecords(month, [studentId], true);
+        const paymentSummary = formatMonthlyPaymentSaveSummary(paymentCounts);
         if (courseResult) { courseResult.textContent = 'บันทึกราคาคอร์สของเดือนนี้แล้ว'; courseResult.style.color = '#16a34a'; }
-        if (result) { result.textContent = paymentSummary; result.style.color = '#16a34a'; }
+        if (result) { result.textContent = paymentSummary; result.style.color = paymentCounts.failed.length ? '#b45309' : '#16a34a'; }
         renderPaymentMonths();
         renderPaymentTable();
         renderAdminDashboard();
-        renderPaymentRecordPreview(paymentSummary);
+        renderPaymentRecordPreview(paymentSummary, paymentCounts.failed.length > 0);
         updateStudentSelectedPaymentMonth();
         updateStudentCourseDisplay();
         renderDashboardPaymentSummary();
@@ -37904,24 +37972,26 @@
         return;
       }
       const requestedIds = getSelectedPaymentPreviewStudentIds();
-      const selectedIds = requestedIds.filter(function(id) {
-        const student = findStudentByIdentityKey(id);
-        return getPaymentInstallmentSatang(student && findPaymentForStudentMonth(student, month)) === 0;
-      });
-      if (!selectedIds.length) {
-        if (result) {
-          result.textContent = requestedIds.length ? 'รายการที่เลือกมีประวัติรับเงินผ่อน จึงยกเลิกไม่ได้' : 'กรุณาเลือกรายการที่ต้องการยกเลิกก่อน';
-          result.style.color = '#dc2626';
-        }
+      if (!requestedIds.length) {
+        renderPaymentRecordPreview('กรุณาเลือกรายการที่ต้องการยกเลิกก่อน', true);
         return;
       }
-      if (!confirm('ยืนยันยกเลิกยอดเรียกเก็บรอบ ' + month + ' จำนวน ' + selectedIds.length + ' รายการ?')) return;
-      const pmItem = getPaymentMonthItem(month);
-      if (!pmItem) return;
+      if (!confirm('ยืนยันยกเลิกยอดเรียกเก็บรอบ ' + month + ' จำนวน ' + requestedIds.length + ' รายการ?')) return;
       voidSelectedStudentMonthPayments._saving = true;
-      let voidedPayments = 0;
-      let skippedPayments = requestedIds.length - selectedIds.length;
       try {
+        const entry = await getAdminPaymentRoundDataForWrite(month);
+        const pmItem = getPaymentMonthItem(month);
+        if (!pmItem) return;
+        const selectedIds = requestedIds.filter(function(id) {
+          const payment = findPaymentForStudentMonth(findStudentByIdentityKey(id), month, entry);
+          return !payment || isPaymentRecordUpdatable(payment, entry.paymentBundles);
+        });
+        const skippedPayments = requestedIds.length - selectedIds.length;
+        if (!selectedIds.length) {
+          renderPaymentRecordPreview('รายการที่เลือกมีสลิป ใบเสร็จ หรืออยู่ในยอดรวม จึงยกเลิกไม่ได้', true);
+          return;
+        }
+        let voidedPayments = 0;
         if (!pmItem.skippedStudents) pmItem.skippedStudents = {};
         selectedIds.forEach(function(studentId) {
           const student = findStudentByIdentityKey(studentId);
@@ -37932,12 +38002,8 @@
 
         for (const studentId of selectedIds) {
           const student = findStudentByIdentityKey(studentId);
-          const payment = student ? findPaymentForStudentMonth(student, month) : null;
+          const payment = findPaymentForStudentMonth(student, month, entry);
           if (!payment) continue;
-          if (!isPaymentRecordUpdatable(payment)) {
-            skippedPayments++;
-            continue;
-          }
           payment.status = 'ยกเว้น';
           payment.paymentStatus = 'ยกเว้น';
           payment.adminNote = (payment.adminNote ? payment.adminNote + ' | ' : '') + 'ยกเว้นรอบ ' + month;
@@ -37960,44 +38026,50 @@
     }
 
     async function voidStudentMonthPayment(month, studentId) {
-      const pmItem = getPaymentMonthItem(month);
-      if (!pmItem) return;
-      const student = findStudentByIdentityKey(studentId);
-      const payment = student ? findPaymentForStudentMonth(student, month) : null;
-      if (getPaymentInstallmentSatang(payment) > 0) { alert('รายการนี้มีประวัติรับเงินผ่อน จึงยกเลิกไม่ได้'); return; }
       if (!confirm('ยืนยันยกเลิกยอดเรียกเก็บรอบ ' + month + ' ของนักเรียนรายนี้?')) return;
-      if (!pmItem.skippedStudents) pmItem.skippedStudents = {};
-      const skipKey = student ? getPrimaryStudentIdentityKey(student) : String(studentId);
-      pmItem.skippedStudents[skipKey] = true;
-      await setFirebaseDocument('paymentMonths', pmItem);
-      if (payment && isPaymentRecordUpdatable(payment)) {
-        payment.status = 'ยกเว้น';
-        payment.paymentStatus = 'ยกเว้น';
-        payment.adminNote = (payment.adminNote ? payment.adminNote + ' | ' : '') + 'ยกเว้นรอบ ' + month;
-        await setFirebaseDocument('payments', payment);
+      try {
+        const entry = await getAdminPaymentRoundDataForWrite(month);
+        const pmItem = getPaymentMonthItem(month);
+        if (!pmItem) return;
+        const student = findStudentByIdentityKey(studentId);
+        const payment = findPaymentForStudentMonth(student, month, entry);
+        if (payment && !isPaymentRecordUpdatable(payment, entry.paymentBundles)) throw new Error('รายการนี้ไม่สามารถยกเลิกยอดได้');
+        if (!pmItem.skippedStudents) pmItem.skippedStudents = {};
+        const skipKey = student ? getPrimaryStudentIdentityKey(student) : String(studentId);
+        pmItem.skippedStudents[skipKey] = true;
+        await setFirebaseDocument('paymentMonths', pmItem);
+        if (payment) {
+          payment.status = 'ยกเว้น';
+          payment.paymentStatus = 'ยกเว้น';
+          payment.adminNote = (payment.adminNote ? payment.adminNote + ' | ' : '') + 'ยกเว้นรอบ ' + month;
+          await setFirebaseDocument('payments', payment);
+        }
+        addActivityLog('ยกเลิกยอดเรียกเก็บรายบุคคล', (student || {}).name + ' · ' + month);
+        renderPaymentRecordPreview();
+        renderPaymentTable();
+      } catch (error) {
+        renderPaymentRecordPreview(error.message || 'ยกเลิกยอดไม่สำเร็จ', true);
       }
-      addActivityLog('ยกเลิกยอดเรียกเก็บรายบุคคล', (student || {}).name + ' · ' + month);
-      renderPaymentRecordPreview();
-      renderPaymentTable();
     }
 
     async function deleteStudentMonthPayment(month, studentId) {
       const result = getElement('paymentRecordPreviewResult');
-      const student = findStudentByIdentityKey(studentId);
-      const payment = student ? findPaymentForStudentMonth(student, month) : null;
-      if (!payment) {
-        if (result) { result.textContent = 'ไม่พบรายการยอดที่ต้องการลบ'; result.style.color = '#dc2626'; }
-        return;
-      }
-      if (!isPaymentRecordUpdatable(payment)) {
-        if (result) { result.textContent = 'ลบไม่ได้ เพราะรายการนี้มีสลิป ชำระแล้ว มีใบเสร็จ หรืออยู่ในยอดรวม'; result.style.color = '#dc2626'; }
-        return;
-      }
-      if (!confirm('ยืนยันลบรายการยอดรอบ ' + month + ' ของ ' + ((student && student.name) || payment.student || '-') + '?')) return;
       try {
+        const entry = await getAdminPaymentRoundDataForWrite(month);
+        const student = findStudentByIdentityKey(studentId);
+        const payment = findPaymentForStudentMonth(student, month, entry);
+        if (!payment) {
+          if (result) { result.textContent = 'ไม่พบรายการยอดที่ต้องการลบ'; result.style.color = '#dc2626'; }
+          return;
+        }
+        if (!isPaymentRecordUpdatable(payment, entry.paymentBundles)) {
+          if (result) { result.textContent = 'ลบไม่ได้ เพราะรายการนี้มีสลิป ชำระแล้ว มีใบเสร็จ หรืออยู่ในยอดรวม'; result.style.color = '#dc2626'; }
+          return;
+        }
+        if (!confirm('ยืนยันลบรายการยอดรอบ ' + month + ' ของ ' + ((student && student.name) || payment.student || '-') + '?')) return;
         await deleteFirebaseDocument('payments', payment);
-        const index = payments.indexOf(payment);
-        if (index !== -1) payments.splice(index, 1);
+        const index = entry.payments.indexOf(payment);
+        if (index !== -1) entry.payments.splice(index, 1);
         addActivityLog('ลบรายการยอดเรียกเก็บ', ((student && student.name) || payment.student || '-') + ' · ' + month);
         const message = 'ลบรายการยอดของ ' + ((student && student.name) || payment.student || '-') + ' แล้ว';
         renderPaymentRecordPreview(message);
@@ -38012,22 +38084,27 @@
     }
 
     async function restoreStudentMonthPayment(month, studentId) {
-      const pmItem = getPaymentMonthItem(month);
-      if (!pmItem || !pmItem.skippedStudents) return;
-      const student = findStudentByIdentityKey(studentId);
-      getStudentIdentityKeys(student || { id: studentId }).forEach(function(key) {
-        delete pmItem.skippedStudents[key];
-      });
-      await setFirebaseDocument('paymentMonths', pmItem);
-      const payment = student ? findPaymentForStudentMonth(student, month) : null;
-      if (payment) {
-        payment.status = 'รอชำระเงิน';
-        payment.paymentStatus = 'รอชำระเงิน';
-        await setFirebaseDocument('payments', payment);
+      try {
+        const entry = await getAdminPaymentRoundDataForWrite(month);
+        const pmItem = getPaymentMonthItem(month);
+        if (!pmItem || !pmItem.skippedStudents) return;
+        const student = findStudentByIdentityKey(studentId);
+        getStudentIdentityKeys(student || { id: studentId }).forEach(function(key) {
+          delete pmItem.skippedStudents[key];
+        });
+        await setFirebaseDocument('paymentMonths', pmItem);
+        const payment = findPaymentForStudentMonth(student, month, entry);
+        if (payment?.status === 'ยกเว้น' && isPaymentRecordUpdatable(Object.assign({}, payment, { status: 'รอชำระเงิน' }), entry.paymentBundles)) {
+          payment.status = 'รอชำระเงิน';
+          payment.paymentStatus = 'รอชำระเงิน';
+          await setFirebaseDocument('payments', payment);
+        }
+        addActivityLog('คืนสิทธิ์ยอดเรียกเก็บ', (student || {}).name + ' · ' + month);
+        renderPaymentRecordPreview();
+        renderPaymentTable();
+      } catch (error) {
+        renderPaymentRecordPreview(error.message || 'คืนสิทธิ์ไม่สำเร็จ', true);
       }
-      addActivityLog('คืนสิทธิ์ยอดเรียกเก็บ', (student || {}).name + ' · ' + month);
-      renderPaymentRecordPreview();
-      renderPaymentTable();
     }
 
     function renderPaymentRecordPreviewNow(message, isError) {
@@ -38040,6 +38117,17 @@
       if (!month) {
         summaryBox.innerHTML = '<div class="stat"><h4>เดือนที่เลือก</h4><p>-</p></div><div class="stat"><h4>นักเรียนที่ต้องเรียกเก็บ</h4><p>0 คน</p></div><div class="stat"><h4>ยอดรวม</h4><p>0 บาท</p></div>';
         tbody.innerHTML = '<tr><td colspan="8">ยังไม่มีเดือนชำระเงิน ให้เพิ่มรอบเดือนก่อน</td></tr>';
+        const excludedContainer = getElement('paymentRecordExcludedSection');
+        if (excludedContainer) excludedContainer.innerHTML = '';
+        updatePaymentPreviewSelectionSummary();
+        if (result) result.textContent = message || '';
+        return;
+      }
+
+      const entry = getAdminPaymentRoundData(month);
+      if (!entry) {
+        summaryBox.innerHTML = '';
+        tbody.innerHTML = '<tr><td colspan="8">รอโหลดข้อมูลการเงินของเดือน ' + escapeHtml(month) + '</td></tr>';
         const excludedContainer = getElement('paymentRecordExcludedSection');
         if (excludedContainer) excludedContainer.innerHTML = '';
         updatePaymentPreviewSelectionSummary();
@@ -38061,7 +38149,7 @@
       const rows = previewStudents.map(function(student) {
         const studentKey = getPrimaryStudentIdentityKey(student);
         const expectedAmount = getMonthlyPaymentAmountForStudent(student, month);
-        const payment = findPaymentForStudentMonth(student, month);
+        const payment = findPaymentForStudentMonth(student, month, entry);
         const amount = payment && getPaymentInstallmentSatang(payment) > 0 && getPaymentDisplayStatus(payment) !== 'ชำระแล้ว'
           ? getPaymentPayableAmount(payment) : payment ? getPaymentFinalAmount(payment) : expectedAmount;
         const isSkipped = getStudentIdentityKeys(student).some(function(key) { return !!skipped[key]; });
@@ -38102,15 +38190,15 @@
         const displayStatusClass = displayStatus === 'ชำระแล้ว' ? 'status-paid' : (displayStatus === 'ค้างชำระ' || displayStatus === 'สลิปไม่ผ่าน' || displayStatus === 'ยกเว้น' ? 'status-absent' : 'status-waiting');
         const studentKey = row.studentKey || getPrimaryStudentIdentityKey(student);
         const override = getStudentMonthPriceOverrideForStudent(month, student);
-        const canEditOverride = !isSkipped && (!payment || canAdjustPaymentAmount(payment));
+        const canEditOverride = !isSkipped && (!payment || canAdjustPaymentAmount(payment, entry.paymentBundles));
         const inputStyle = 'width:90px;border:1px solid ' + (override > 0 ? '#3b82f6;color:#1d4ed8;font-weight:700' : '#d1d5db;color:#6b7280') + ';border-radius:6px;padding:3px 6px;font-size:13px;' + (canEditOverride ? '' : 'background:#f3f4f6;cursor:not-allowed;');
         const overrideTitle = canEditOverride ? 'ปรับยอดพิเศษรายคน' : 'รายการนี้มีสลิป/ชำระแล้ว/อยู่ในยอดรวม จึงแก้ยอดไม่ได้';
         const overrideTd = '<td><input type="number" min="0" style="' + inputStyle + '" placeholder="ปกติ" value="' + (override > 0 ? override : '') + '" title="' + overrideTitle + '"' + (canEditOverride ? ' onblur="saveStudentMonthPriceOverride(' + jsArg(month) + ',' + jsArg(studentKey) + ',this.value)" onkeydown="if(event.key===\'Enter\')this.blur()"' : ' disabled') + '></td>';
         const amountDiffNote = (payment && row.expectedAmount !== row.amount) ? '<br><span class="mini-muted">ราคาปกติ: ' + formatPrice(row.expectedAmount) + '</span>' : '';
-        const canSelect = !isSkipped && (!payment || canAdjustPaymentAmount(payment));
+        const canSelect = !isSkipped && (!payment || canAdjustPaymentAmount(payment, entry.paymentBundles));
         const selectTitle = canSelect ? 'เลือกรายการนี้' : 'รายการนี้ไม่สามารถอัปเดตหรือยกเลิกเป็นชุดได้';
         const saveRowButton = canSelect ? '<button class="btn btn-green" style="font-size:12px;padding:4px 10px;" type="button" onclick="saveSinglePaymentCoursePriceAndRecord(\'' + jsArg(month) + '\',\'' + jsArg(studentKey) + '\')">บันทึกยอด</button>' : '';
-        const deleteRowButton = payment && isPaymentRecordUpdatable(payment) ? '<button class="btn btn-red" style="font-size:12px;padding:4px 10px;" type="button" onclick="deleteStudentMonthPayment(\'' + jsArg(month) + '\',\'' + jsArg(studentKey) + '\')">ลบรายการยอด</button>' : '';
+        const deleteRowButton = payment && isPaymentRecordUpdatable(payment, entry.paymentBundles) ? '<button class="btn btn-red" style="font-size:12px;padding:4px 10px;" type="button" onclick="deleteStudentMonthPayment(\'' + jsArg(month) + '\',\'' + jsArg(studentKey) + '\')">ลบรายการยอด</button>' : '';
         return '<tr data-student-id="' + escapeHtml(String(studentKey || '')) + '"' +
             ' data-name="' + escapeHtml([getStudentDisplayName(student), student.memberId, student.studentId].join(' ').toLowerCase()) + '"' +
             ' data-course="' + escapeHtml(student.course || '') + '"' +
@@ -38257,8 +38345,8 @@
       return !!(payment && (getPaymentSlipUrl(payment) || payment.slipSource || payment.slipFileId || payment.slipUploadedByUid || payment.slipUploadedByName));
     }
 
-    function isPaymentInActiveBundle(payment) {
-      const bundle = getPaymentBundleForPayment(payment);
+    function isPaymentInActiveBundle(payment, bundleRecords) {
+      const bundle = getPaymentBundleForPayment(payment, bundleRecords);
       return !!(bundle && getPaymentBundleDisplayStatus(bundle) !== 'ยกเลิก');
     }
 
@@ -39471,7 +39559,7 @@
       renderTuitionNoticeStudentTable();
     }
 
-    async function readTuitionNoticePayments(month) {
+    async function readTuitionNoticePayments(month, getMonth = getTuitionNoticeMonth) {
       const collection = db.collection('payments');
       const fields = ['month', 'paymentMonth', 'billingMonth'];
       const snapshots = month === 'ทั้งหมด' ? [await collection.get({ source: 'server' })] : await Promise.all(fields.map(function(field) {
@@ -39481,7 +39569,7 @@
       snapshots.forEach(function(snapshot) {
         snapshot.docs.forEach(function(doc) {
           const payment = Object.assign({}, doc.data(), { firebaseDocId: doc.id });
-          if (payment.deleted !== true && (month === 'ทั้งหมด' || getTuitionNoticeMonth(payment) === month)) {
+          if (payment.deleted !== true && (month === 'ทั้งหมด' || getMonth(payment) === month)) {
             records.set(doc.id, payment);
           }
         });
@@ -39489,7 +39577,7 @@
       return Array.from(records.values());
     }
 
-    async function readTuitionNoticeReceipts(records, isCurrent) {
+    async function readTuitionNoticeReceipts(records, isCurrent, getMonth = getTuitionNoticeMonth) {
       if (!records.length) return [];
       const collection = db.collection('receipts');
       const ids = new Set();
@@ -39501,7 +39589,7 @@
           const numeric = Number(value);
           if (Number.isSafeInteger(numeric) && String(numeric) === String(value)) ids.add(numeric);
         }
-        const month = getTuitionNoticeMonth(payment) || String(payment.studentSelectedMonth || '');
+        const month = getMonth(payment) || String(payment.studentSelectedMonth || '');
         if (month) months.add(month);
       }
       const queries = [];
@@ -41766,7 +41854,7 @@
       }
     }
 
-    function findPaymentForReceiptAnyStatus(receipt, sourcePayments, scoped) {
+    function findPaymentForReceiptAnyStatus(receipt, sourcePayments, scoped, getPaymentMonth) {
       if (!receipt) return null;
       const records = sourcePayments || payments;
       if (receipt.paymentId) {
@@ -41781,13 +41869,15 @@
         const sameStudent = receipt.studentId && String(p.studentId || '') === String(receipt.studentId);
         const sameAuth = receipt.authUid && String(p.authUid || p.studentAuthUid || '') === String(receipt.authUid);
         const sameCourse = !receipt.courseId || String(p.courseId || '') === String(receipt.courseId);
-        const sameMonth = String(p.month || p.paymentMonth || p.billingMonth || p.studentSelectedMonth || '').trim() === rMonth;
+        const paymentMonth = getPaymentMonth ? getPaymentMonth(p) :
+          String(p.month || p.paymentMonth || p.billingMonth || p.studentSelectedMonth || '').trim();
+        const sameMonth = paymentMonth === rMonth;
         return (sameStudent || sameAuth) && sameCourse && sameMonth;
       }) || null;
     }
 
     // Sync (no Firebase writes): correct in-memory status before first render so admin never sees stale data
-    function applyPaymentRepairsSync(sourcePayments, sourceReceipts) {
+    function applyPaymentRepairsSync(sourcePayments, sourceReceipts, getPaymentMonth) {
       const records = Array.isArray(sourcePayments) ? sourcePayments : payments;
       if (!Array.isArray(records)) return;
       // Pass 1: any field already shows approved → normalize all 4 status fields
@@ -41805,7 +41895,7 @@
       if (!Array.isArray(receiptRecords)) return;
       for (const receipt of receiptRecords) {
         if (receipt.deleted === true || normalizeReceiptStatus(receipt.status) !== 'published') continue;
-        const payment = findPaymentForReceiptAnyStatus(receipt, records, !!sourceReceipts);
+        const payment = findPaymentForReceiptAnyStatus(receipt, records, !!sourceReceipts, getPaymentMonth);
         if (!payment || getPaymentInstallmentSatang(payment) > 0) continue;
         if (payment.status === 'ชำระแล้ว' && payment.paymentStatus === 'ชำระแล้ว' && payment.slipStatus === 'approved') continue;
         payment.status = 'ชำระแล้ว';
@@ -41866,21 +41956,38 @@
     async function runLegacyPaymentRepairs() {
       if (!hasPermission('admin.finance') && !hasPermission('admin.full')) return;
       try {
-        await ensureStaffCollections(getStaffTabCollections('admin-payment-round'));
+        await ensureStaffCollections(['payments', 'receipts', 'paymentBundles']);
         await repairReceiptMonthsFromPayments();
         await repairApprovedPaymentsForStudentInterface();
         await repairPaymentStatusFromReceipts();
+        if (isQuotaOptimizedLoadingEnabled() && isStaffTabVisible('admin-payment-round')) {
+          await loadAdminPaymentRound(getSelectedPaymentRecordMonth(), true);
+        }
         renderPaymentTable();
         renderPaymentRecordPreview('ตรวจและซ่อมข้อมูลการชำระเงินเก่าเรียบร้อย');
       } catch (error) {
         console.error('legacy payment repair failed:', error);
         renderPaymentRecordPreview('ซ่อมข้อมูลไม่สำเร็จ กรุณาลองใหม่', true);
+      } finally {
+        if (isQuotaOptimizedLoadingEnabled() && isStaffTabVisible('admin-payment-round')) retainAdminPaymentDataListeners([]);
       }
     }
 
     async function runRepairPaymentStatusFromReceipts() {
-      const repaired = await repairPaymentStatusFromReceipts();
-      alert(repaired ? 'ซ่อมแล้ว ' + repaired + ' รายการ' : 'ไม่พบรายการที่ต้องซ่อม');
+      if (!hasPermission('admin.finance') && !hasPermission('admin.full')) return;
+      try {
+        await ensureStaffCollections(['payments', 'receipts']);
+        const repaired = await repairPaymentStatusFromReceipts();
+        if (repaired && isQuotaOptimizedLoadingEnabled() && isStaffTabVisible('admin-payment-round')) {
+          await loadAdminPaymentRound(getSelectedPaymentRecordMonth(), true);
+        }
+        alert(repaired ? 'ซ่อมแล้ว ' + repaired + ' รายการ' : 'ไม่พบรายการที่ต้องซ่อม');
+      } catch (error) {
+        console.error('payment receipt repair failed:', error);
+        renderPaymentRecordPreview('ซ่อมข้อมูลไม่สำเร็จ กรุณาลองใหม่', true);
+      } finally {
+        if (isQuotaOptimizedLoadingEnabled() && isStaffTabVisible('admin-payment-round')) retainAdminPaymentDataListeners([]);
+      }
     }
 
     function isReceiptVisibleToCurrentStudent(receipt) {
@@ -50406,13 +50513,18 @@
       }
       if (!confirm('สร้างรายการชำระเงินสำหรับเดือน ' + targetMonth + ' จากราคาคอร์สของนักเรียนทุกคนที่อนุมัติคอร์สแล้ว ใช่หรือไม่?')) return;
 
-      const paymentCounts = await createOrUpdateMonthlyPaymentRecordsForMonth(targetMonth);
-      addActivityLog('สร้างรายการชำระเงินรายเดือน', targetMonth + ' · สร้างใหม่ ' + paymentCounts.created + ' รายการ · อัปเดต ' + paymentCounts.updated + ' รายการ');
-      if (getElement('paymentStatusMonthFilter')) getElement('paymentStatusMonthFilter').value = targetMonth;
-      if (getElement('dashboardPaymentMonthFilter')) getElement('dashboardPaymentMonthFilter').value = targetMonth;
-      renderPaymentTable();
-      renderAdminDashboard();
-      renderPaymentRecordPreview('สร้างรายการชำระเงินเดือน ' + targetMonth + ' เรียบร้อย: สร้างใหม่ ' + paymentCounts.created + ' รายการ, อัปเดต ' + paymentCounts.updated + ' รายการ');
+      try {
+        const paymentCounts = await savePaymentRoundRecords(targetMonth);
+        const summary = formatMonthlyPaymentSaveSummary(paymentCounts);
+        addActivityLog('สร้างรายการชำระเงินรายเดือน', targetMonth + ' · ' + summary);
+        if (getElement('paymentStatusMonthFilter')) getElement('paymentStatusMonthFilter').value = targetMonth;
+        if (getElement('dashboardPaymentMonthFilter')) getElement('dashboardPaymentMonthFilter').value = targetMonth;
+        renderPaymentTable();
+        renderAdminDashboard();
+        renderPaymentRecordPreview(summary, paymentCounts.failed.length > 0);
+      } catch (error) {
+        renderPaymentRecordPreview(error.message || 'สร้างยอดไม่สำเร็จ', true);
+      }
     }
 
     function adminUpdateBubbleDiscountFields() {
@@ -52206,147 +52318,6 @@
       const body = getElement('editBubbleBody');
       if (!body || getElement('studentInternalNoteInView')) return;
       body.innerHTML += '<br><div id="studentInternalNoteInView" class="card" style="box-shadow:none; border:1px solid #e5e7eb;"><h3>หมายเหตุภายใน Admin</h3><p>' + (student.internalNote || 'ยังไม่มีหมายเหตุ') + '</p><div class="test-actions"><button class="btn btn-dark" type="button" onclick="editStudentInternalNote(\'' + jsArg(student.id) + '\')">แก้ไขหมายเหตุ</button></div></div>';
-    };
-
-    function getStudentStrictDeleteKeys(student) {
-      return [student && student.id, student && student.firebaseDocId, student && student.authUid, student && student.memberId, student && student.studentId]
-        .map(function(value) { return String(value || '').trim(); })
-        .filter(Boolean);
-    }
-
-    function recordMatchesStudentStrict(record, student) {
-      if (!record || !student) return false;
-      const keys = getStudentStrictDeleteKeys(student);
-      if (!keys.length) return false;
-      const recordKeys = [
-        record.id,
-        record.firebaseDocId,
-        record.studentId,
-        record.memberId,
-        record.studentMemberId,
-        record.authUid,
-        record.studentAuthUid,
-        record.studentUid,
-        record.uid
-      ].map(function(value) { return String(value || '').trim(); }).filter(Boolean);
-      return recordKeys.some(function(key) { return keys.includes(key); });
-    }
-
-    function studentHasProtectedHistory(student) {
-      if (!student) return true;
-      const collections = [
-        payments,
-        paymentBundles,
-        receipts,
-        adminScoreRecords,
-        scoreReports,
-        monthlyPlanSessions,
-        pickupHistory,
-        studentGamificationProfiles,
-        studentGamificationEvents,
-        gamificationRedemptions,
-        studentPersonalQuests,
-        onlineExamGradeAllResults
-      ];
-      return collections.some(function(list) {
-        return Array.isArray(list) && list.some(function(record) {
-          return recordMatchesStudentStrict(record, student);
-        });
-      });
-    }
-
-    function studentAuthUidUsedByAnotherStudent(student) {
-      if (!student) return false;
-      const uid = String(student.authUid || student.uid || '').trim();
-      if (!uid) return false;
-      const currentKeys = [student.id, student.firebaseDocId]
-        .map(function(value) { return String(value || '').trim(); })
-        .filter(Boolean);
-      return (students || []).some(function(item) {
-        if (!item) return false;
-        const itemUid = String(item.authUid || item.uid || '').trim();
-        if (itemUid !== uid) return false;
-        const itemKeys = [item.id, item.firebaseDocId]
-          .map(function(value) { return String(value || '').trim(); })
-          .filter(Boolean);
-        return !itemKeys.some(function(key) { return currentKeys.includes(key); });
-      });
-    }
-
-    async function hardDeleteStudentRecordAndRecalibrate(student, source, activityTitle) {
-      if (!student) throw new Error('ไม่พบนักเรียนที่ต้องการลบ');
-      const authUidShared = studentAuthUidUsedByAnotherStudent(student);
-      if (!authUidShared) {
-        await queueStudentAuthCleanup(student, source || 'hard_delete_student', 0);
-      }
-      await hardDeleteFirebaseDocument('students', student);
-      if (!authUidShared) {
-        await deleteStudentUserProfileDocument(student);
-      }
-      await recalibrateMemberCounterAfterHardDelete(student);
-      const deleteKeys = [student.id, student.firebaseDocId]
-        .map(function(value) { return String(value || '').trim(); })
-        .filter(Boolean);
-      const idx = students.findIndex(function(item) {
-        if (!item) return false;
-        return [item.id, item.firebaseDocId]
-          .map(function(value) { return String(value || '').trim(); })
-          .filter(Boolean)
-          .some(function(key) { return deleteKeys.includes(key); });
-      });
-      if (idx !== -1) students.splice(idx, 1);
-      addActivityLog(activityTitle || 'ลบนักเรียนออกจาก Firebase', (student.name || '-') + ' · ' + (student.memberId || student.studentId || '-'));
-      renderAdminStudents();
-      renderAdminDashboard();
-      updateMemberIdPreview();
-    }
-
-    async function deleteStudentHistoryPermanently(id) {
-      const student = (students || []).find(function(s) { return String(s.id) === String(id); });
-      if (!student) return;
-      const protectedHistory = studentHasProtectedHistory(student);
-      const warning = protectedHistory
-        ? 'พบนักเรียนคนนี้มีประวัติผูกกับระบบ เช่น การเงิน/คะแนน/ตารางเรียน/ระบบตัวละคร\n\nปุ่มนี้จะลบประวัตินักเรียน record นี้ออกจาก Firebase จริง และถ้า Member ID เป็นลำดับล่าสุดจะลดตัวนับให้\n\nข้อมูลรายการอื่นที่เคยผูกกับนักเรียนอาจยังอยู่ในระบบตาม collection เดิม'
-        : 'ปุ่มนี้จะลบประวัตินักเรียน record นี้ออกจาก Firebase จริง และถ้า Member ID เป็นลำดับล่าสุดจะลดตัวนับให้';
-      if (!confirm(warning + '\n\nกด OK เพื่อยืนยันลบประวัติถาวร\nกด Cancel เพื่อยกเลิก')) return;
-      if (!confirm('ยืนยันอีกครั้ง: ต้องการลบประวัติของ ' + getStudentDisplayName(student) + ' ถาวรใช่ไหม?')) return;
-      try {
-        await hardDeleteStudentRecordAndRecalibrate(student, 'hard_delete_student_history', 'ลบประวัตินักเรียนออกจาก Firebase');
-        alert('ลบประวัตินักเรียนออกจาก Firebase แล้ว และปรับเลข Member ID ล่าสุดตามข้อมูลที่เหลือ');
-      } catch (error) {
-        console.error('hard delete student history error:', error);
-        alert('ลบประวัติไม่สำเร็จ: ' + (error.message || error.code || 'ไม่ทราบสาเหตุ'));
-      }
-    }
-
-    const originalDeleteStudentFinal = deleteStudent;
-    deleteStudent = async function(id) {
-      const student = (students || []).find(function(s) { return String(s.id) === String(id); });
-      if (!student) return originalDeleteStudentFinal(id);
-      const canHardDelete = !studentHasProtectedHistory(student);
-      if (canHardDelete) {
-        if (!confirm('นักเรียนคนนี้ยังไม่พบประวัติธุรกรรม/คะแนน/ตารางเรียนที่ผูกไว้\n\nกรณีเพิ่มนักเรียนซ้ำ สามารถลบจริงออกจาก Firebase และคืนเลข Member ID ล่าสุดได้\n\nกด OK เพื่อลบจริง\nกด Cancel เพื่อยกเลิก')) return;
-        try {
-          await hardDeleteStudentRecordAndRecalibrate(student, 'hard_delete_duplicate_student', 'ลบนักเรียนซ้ำออกจาก Firebase');
-          alert('ลบนักเรียนซ้ำออกจาก Firebase แล้ว และปรับเลข Member ID ล่าสุดตามข้อมูลที่เหลือ');
-        } catch (error) {
-          console.error('hard delete duplicate student error:', error);
-          alert('ลบจริงไม่สำเร็จ: ' + (error.message || error.code || 'ไม่ทราบสาเหตุ'));
-        }
-        return;
-      }
-      if (!confirm('พบนักเรียนคนนี้มีประวัติผูกกับระบบแล้ว\n\nแนะนำให้ “ปิดใช้งาน / ลาออก” แทนการลบถาวรเพื่อเก็บประวัติไว้\n\nกด OK เพื่อย้ายนักเรียนไปสถานะลาออก\nกด Cancel เพื่อยกเลิก')) return;
-      const previousLearningStatus = getStudentLearningStatus(student);
-      student.learningStatus = 'ลาออก';
-      student.status = 'ลาออก';
-      applyStudentLearningStatusAuditFields(student, 'ลาออก', previousLearningStatus);
-      student.archived = true;
-      student.archivedAtText = new Date().toLocaleString('th-TH');
-      await setFirebaseDocument('students', student);
-      addActivityLog('ย้ายนักเรียนเข้าถังขยะ / ลาออก', student.name || '-');
-      renderAdminStudents();
-      renderAdminDashboard();
-      alert('ย้ายเป็นสถานะลาออกแล้ว ข้อมูลยังถูกเก็บไว้ในระบบ');
     };
 
     const originalDeleteCourseFinal = deleteCourse;

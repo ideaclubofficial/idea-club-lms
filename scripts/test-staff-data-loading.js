@@ -234,6 +234,7 @@ test('payment round loads the complete billing roster after visiting a capped st
  await h.c.ensureStaffCollections(['students','courses']);
  const roundCollections=h.c.getStaffTabCollections('admin-payment-round');
  assert.ok(roster.every(name=>roundCollections.includes(name)));
+ assert.ok(['payments','receipts','paymentBundles'].every(name=>!roundCollections.includes(name)));
  await h.c.ensureStaffCollections(roundCollections);
  assert.equal(h.c.requireStaffTabData('admin-payment-round'),false);
  assert.equal(await h.c.requestStaffTabData('admin-payment-round'),true);
