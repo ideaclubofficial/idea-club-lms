@@ -878,40 +878,48 @@ test('tuition notice student rows combine months and centers while preserving ev
   assert.deepEqual(Array.from(rows[0].payments, payment => payment.id), ['sep', 'oct-b', 'oct-a']);
 });
 
-test('tuition notice history picker stays inside the month menu and loads only after a valid selection', () => {
-  const select = { value: 'pick-history', dataset: { selectedMonth: 'พฤศจิกายน 2569' } };
-  const scope = html.match(/<select id="tuitionNoticeMonthFilter"[\s\S]*?<\/div>/)[0];
-  assert.doesNotMatch(scope, /<input\b/);
-  assert.match(source('renderTuitionNoticeMonthFilter'), /pick-history/);
-  let modalMonth;
-  let requestedMonth;
+test('tuition notice month boxes add historical months and toggle all months', () => {
+  const november = 'พฤศจิกายน 2569';
+  const december = 'ธันวาคม 2569';
+  const historical = 'กุมภาพันธ์ 2568';
+  const menu = { querySelectorAll: () => [november, december, historical].map(value => ({ value })) };
+  assert.match(html, /id="tuitionNoticeAllMonths" type="checkbox"/);
+  assert.match(source('renderTuitionNoticeMonthFilter'), /type="checkbox"/);
   let loadCount = 0;
   let closed = 0;
   let year = '';
   const c = {
-    getElement: () => select,
-    openTuitionNoticeHistoricalMonth: month => { modalMonth = month; },
+    getElement: id => ['tuitionNoticeMonthFilter', 'tuitionNoticeMonthChoices'].includes(id) ? menu : null,
     isQuotaOptimizedLoadingEnabled: () => true,
     loadTuitionNoticeScope: () => { loadCount++; },
-    applyTuitionNoticeFilters() {},
+    renderTuitionNoticeMonthFilter() {}, applyTuitionNoticeFilters() {},
     bubbleValue: id => id === 'tuitionNoticeHistoricalYear' ? year : '02',
     getThaiMonthYearPickerKey: (month, beYear) => (beYear - 543) + '-' + month,
-    pickTuitionNoticeMonth: month => { requestedMonth = month; },
+    getThaiCalendarMonthNames: () => ['มกราคม', 'กุมภาพันธ์'],
     closeEditBubble: () => { closed++; },
     alert() {}
   };
   vm.createContext(c);
-  for (const name of ['changeTuitionNoticeMonth', 'applyTuitionNoticeHistoricalMonth']) vm.runInContext(source(name), c);
-  c.changeTuitionNoticeMonth();
-  assert.equal(modalMonth, 'พฤศจิกายน 2569');
-  assert.equal(select.value, modalMonth);
-  assert.equal(loadCount, 0);
+  vm.runInContext(html.match(/^    let tuitionNoticeScope = .*;$/m)[0], c);
+  const functions = ['changeTuitionNoticeMonth', 'applyTuitionNoticeHistoricalMonth', 'pickTuitionNoticeMonth', 'getTuitionNoticeFilterScope'];
+  functions.forEach(name => vm.runInContext(source(name), c));
+  const selected = () => Array.from(c.getTuitionNoticeFilterScope().months).sort();
+  assert.deepEqual(selected(), []);
+  c.changeTuitionNoticeMonth({value: november, checked: true});
+  c.changeTuitionNoticeMonth({value: december, checked: true});
   c.applyTuitionNoticeHistoricalMonth();
-  assert.equal(requestedMonth, undefined);
+  assert.equal(loadCount, 2);
   year = '2568';
   c.applyTuitionNoticeHistoricalMonth();
-  assert.equal(requestedMonth, '2025-02');
+  assert.deepEqual(selected(), [november, december, historical].sort());
+  assert.equal(loadCount, 3);
   assert.equal(closed, 1);
+  c.changeTuitionNoticeMonth({id:'tuitionNoticeAllMonths', checked: true});
+  assert.deepEqual(selected(), ['ทั้งหมด']);
+  c.changeTuitionNoticeMonth({value: december, checked: false});
+  assert.deepEqual(selected(), [november, historical].sort());
+  c.changeTuitionNoticeMonth({id:'tuitionNoticeAllMonths', checked: false});
+  assert.deepEqual(selected(), []);
 });
 
 test('scoped tuition notices keep legacy month fields, bills without a month and reverse bundle links', async () => {
@@ -977,7 +985,7 @@ test('late tuition notice loads and failed refreshes cannot enable exports for t
   Object.assign(c, {
     firebaseReady: true, firebaseUser: { uid: 'finance' }, studentDataSessionVersion: 1, db: {},
     isCurrentStudentSession: () => false, isStaffTabVisible: () => true, isQuotaOptimizedLoadingEnabled: () => true,
-    getTuitionNoticeFilterScope: () => ({ month }),
+    getTuitionNoticeFilterScope: () => ({ months: month ? [month] : [] }),
     getElement: () => null, renderTuitionNoticeStudentTable() {}, renderTuitionNoticeMonthFilter() {},
     applyPaymentRepairsSync() {}, loadStudentDisplayRecords: async () => true, readTuitionNoticeBundles: async () => [],
     readTuitionNoticeReceipts: async () => [],
@@ -985,7 +993,7 @@ test('late tuition notice loads and failed refreshes cannot enable exports for t
     alert: message => alerts.push(message), console: { warn() {} }
   });
   vm.runInContext(html.match(/^    let tuitionNoticeScope = .*;$/m)[0], c);
-  for (const name of ['loadTuitionNoticeScope', 'setTuitionNoticeScopeStatus', 'tuitionNoticeScopeReady']) vm.runInContext(source(name), c);
+  for (const name of ['loadTuitionNoticeScope', 'loadTuitionNoticeMonth', 'setTuitionNoticeScopeStatus', 'tuitionNoticeScopeReady']) vm.runInContext(source(name), c);
   await c.loadTuitionNoticeScope(false);
   assert.equal(reads.length, 0);
   month = 'ตุลาคม 2569';
@@ -1012,24 +1020,31 @@ test('late tuition notice loads and failed refreshes cannot enable exports for t
   assert.equal(alerts.length, 2);
 });
 
-test('tuition notice filters keep only payable records inside the selected scope', () => {
+test('tuition notice filters combine selected months without including unselected or paid bills', () => {
+  let months = ['ตุลาคม 2569', 'กันยายน 2569'];
   const c = {
     payments: [
       { id: 'pending', month: 'ตุลาคม 2569', status: 'รอชำระเงิน' },
-      { id: 'overdue', month: 'กันยายน 2569', status: 'ค้างชำระ' },
+      { id: 'overdue', billingMonth: 'กันยายน 2569', status: 'ค้างชำระ' },
+      { id: 'other', month: 'พฤศจิกายน 2569', status: 'ค้างชำระ' },
       { id: 'paid', month: 'ตุลาคม 2569', status: 'ชำระแล้ว' },
       { id: 'review', month: 'ตุลาคม 2569', status: 'รอตรวจสลิป' },
       { id: 'deleted', month: 'ตุลาคม 2569', status: 'รอชำระเงิน', deleted: true }
     ],
-    getTuitionNoticeFilterScope: () => ({ month: 'ตุลาคม 2569' }),
+    isQuotaOptimizedLoadingEnabled: () => false,
+    getTuitionNoticeFilterScope: () => ({ months }),
     getPaymentDisplayStatus: payment => payment.status,
     isCoursePaymentCancelled: payment => payment.status === 'ยกเลิก',
-    paymentMatchesDashboardScope: (payment, scope) => payment.month === scope.month
+    paymentMatchesDashboardScope: (payment, scope) => scope.month === 'ทั้งหมด'
   };
   vm.createContext(c); installStudentDisplayHelpers(c);
-  vm.runInContext(source('isTuitionNoticePrintablePayment'), c);
-  vm.runInContext(source('getFilteredTuitionNoticePayments'), c);
-  assert.deepEqual(Array.from(c.getFilteredTuitionNoticePayments(), payment => payment.id), ['pending']);
+  for (const name of ['isTuitionNoticePrintablePayment', 'getTuitionNoticeMonth', 'getFilteredTuitionNoticePayments']) vm.runInContext(source(name), c);
+  const ids = () => Array.from(c.getFilteredTuitionNoticePayments(), payment => payment.id);
+  assert.deepEqual(ids(), ['pending', 'overdue']);
+  months = ['ทั้งหมด'];
+  assert.deepEqual(ids(), ['pending', 'overdue', 'other']);
+  months = [];
+  assert.deepEqual(ids(), []);
 });
 
 test('changing tuition notice filters clears hidden selections and resets pagination', () => {
