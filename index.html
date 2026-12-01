@@ -6151,6 +6151,14 @@
               <h3>รายชื่อนักเรียน</h3>
               <div class="form-row">
                 <div>
+                  <label for="studentLocationFilter">ศูนย์ของนักเรียน</label>
+                  <select id="studentLocationFilter" onchange="renderAdminStudents()">
+                    <option value="ทั้งหมด">ทุกศูนย์</option>
+                    <option>IDEA CLUB ศูนย์ นครสวรรค์</option>
+                    <option>IDEA CLUB ศูนย์ หนองฉาง</option>
+                  </select>
+                </div>
+                <div>
                   <label>ค้นหานักเรียน / เบอร์โทร / Member ID</label>
                   <input id="studentSearchKeyword" type="text" placeholder="พิมพ์ชื่อ ชื่อเล่น เบอร์ หรือรหัสสมาชิก" oninput="renderAdminStudents()" />
                 </div>
@@ -6162,18 +6170,6 @@
                     <option value="ม.1">ม.1</option><option value="ม.2">ม.2</option><option value="ม.3">ม.3</option>
                     <option value="ม.4">ม.4</option><option value="ม.5">ม.5</option><option value="ม.6">ม.6</option>
                   </select>
-                </div>
-                <div>
-                  <label>กรองตามศูนย์</label>
-                  <select id="studentLocationFilter" onchange="renderAdminStudents()">
-                    <option value="ทั้งหมด">ทั้งหมด</option>
-                    <option>IDEA CLUB ศูนย์ นครสวรรค์</option>
-                    <option>IDEA CLUB ศูนย์ หนองฉาง</option>
-                  </select>
-                </div>
-                <div>
-                  <label>กรองตามคอร์ส</label>
-                  <select id="studentCourseFilter" onchange="renderAdminStudents()"><option value="ทั้งหมด">ทั้งหมด</option></select>
                 </div>
                 <div>
                   <label>สถานะคอร์ส</label>
@@ -6218,6 +6214,7 @@
                 <button class="btn btn-green" type="button" onclick="exportStudentLoginList()">Export บัญชีนักเรียน CSV</button>
                 <button class="btn btn-green" type="button" onclick="exportStudentAccountsXlsx()">Export บัญชีนักเรียน XLSX</button>
                 <button class="btn btn-dark" type="button" onclick="clearStudentFilters()">ล้างตัวกรอง</button>
+                <button id="adminStudentCourseRosterButton" class="btn btn-dark hidden" type="button" onclick="jumpToAdminTab('admin-courses')">ดูนักเรียนตามคอร์ส</button>
                 <button class="btn btn-dark" type="button" onclick="loadAdminStudentServerPage(0, true)">โหลดรายชื่อใหม่</button>
               </div>
               <p style="color:#6b7280;font-size:0.82em;margin-top:4px;">Export บัญชีนักเรียน: Member ID · ชื่อ · ชื่อเล่น · ระดับชั้น · รหัสผ่านเริ่มต้น · สถานะ</p>
@@ -19814,12 +19811,19 @@
       return normalized.length < 2 ? '' : normalized.slice(0, Math.min(3, normalized.length));
     }
 
+    function getAdminStudentCenter(student) {
+      return [student.preferredLocation, student.location, student.center].map(normalizeOnlineLocation).find(Boolean) || '';
+    }
+
+    function adminStudentMatchesCenter(student, location) {
+      return location === 'ทั้งหมด' || tfNormalizeCenterText(getAdminStudentCenter(student)) === tfNormalizeCenterText(location);
+    }
+
     function getAdminStudentServerFilterState() {
       return {
         keyword: getElement('studentSearchKeyword') ? getElement('studentSearchKeyword').value.trim() : '',
         grade: getElement('studentGradeFilter') ? getElement('studentGradeFilter').value : 'ทั้งหมด',
         location: getElement('studentLocationFilter') ? getElement('studentLocationFilter').value : 'ทั้งหมด',
-        course: getElement('studentCourseFilter') ? getElement('studentCourseFilter').value : 'ทั้งหมด',
         courseStatus: getElement('studentCourseStatusFilter') ? getElement('studentCourseStatusFilter').value : 'ทั้งหมด',
         payment: getElement('studentPaymentFilter') ? getElement('studentPaymentFilter').value : 'ทั้งหมด',
         overdue: getElement('studentOverdueFilter') ? getElement('studentOverdueFilter').value : 'ทั้งหมด',
@@ -19842,8 +19846,7 @@
     async function readAdminStudentMatches(filter, cursor, isCurrent, loadAll) {
       const studentsFound = [];
       const enrollmentsFound = [];
-      const needsEnrollmentFilter = filter.keyword || filter.course !== 'ทั้งหมด' || filter.courseStatus !== 'ทั้งหมด' ||
-        filter.payment !== 'ทั้งหมด' || filter.location !== 'ทั้งหมด';
+      const needsEnrollmentFilter = filter.courseStatus !== 'ทั้งหมด' || filter.payment !== 'ทั้งหมด';
       let hasMore = true;
       // Keep interactive searches bounded even when a legacy filter requires inspecting each candidate.
       for (let batch = 0; hasMore && (loadAll || (batch < 5 && studentsFound.length < adminStudentPerPage)); batch++) {
@@ -19855,7 +19858,8 @@
         if (snapshot.docs.length) cursor = snapshot.docs[snapshot.docs.length - 1];
         hasMore = snapshot.docs.length === limit;
         const candidates = firebaseSnapshotItems(snapshot).filter(function(student) {
-          return (filter.learningStatus === 'ทั้งหมด' || (student.learningStatus || student.status || 'เรียนอยู่') === filter.learningStatus) &&
+          return adminStudentMatchesCenter(student, filter.location) &&
+            (filter.learningStatus === 'ทั้งหมด' || (student.learningStatus || student.status || 'เรียนอยู่') === filter.learningStatus) &&
             (filter.overdue === 'ทั้งหมด' || (filter.overdue === 'มีค้างชำระ') === (Array.isArray(student.overdueMonths) && student.overdueMonths.length > 0));
         });
         let enrollments = needsEnrollmentFilter ? await loadCourseEnrollmentsForStudentPage(candidates) : [];
@@ -19965,7 +19969,8 @@
     function renderAdminStudents() {
       const tbody = getElement('adminStudentTableBody');
       if (!tbody || !isStaffTabVisible('admin-students')) return;
-      renderStudentCourseFilterOptions();
+      const courseRosterButton = getElement('adminStudentCourseRosterButton');
+      if (courseRosterButton) courseRosterButton.classList.toggle('hidden', !canOpenAdminTab('admin-courses') || !canManageAdminCourseEnrollments());
       if (isQuotaOptimizedLoadingEnabled()) {
         const key = getAdminStudentServerFilterKey();
         if (!adminStudentServerState.view || adminStudentServerState.key !== key) {
@@ -20007,13 +20012,14 @@
         const learningClass = learningStatus === 'เรียนอยู่' || learningStatus === 'จบคอร์ส' ? 'status-paid' : learningStatus === 'พักเรียน' ? 'status-waiting' : 'status-absent';
         const paymentStatus = getStudentLatestPaymentStatus(s);
         const paymentClass = paymentStatus === 'ชำระแล้ว' ? 'status-paid' : paymentStatus === 'รอตรวจสลิป' || paymentStatus === 'รอชำระเงิน' ? 'status-waiting' : paymentStatus === 'ค้างชำระ' || paymentStatus === 'สลิปไม่ผ่าน' ? 'status-absent' : 'status-parent';
+        const center = escapeHtml(getAdminStudentCenter(s) || '-');
         return '<tr>' +
           '<td>' + (rowNumberBase + i + 1) + '</td>' +
           '<td>' + (s.memberId || '-') + '</td>' +
           '<td>' + (s.name || '-') + '</td>' +
           '<td>' + (s.nickname || '-') + '</td>' +
           '<td>' + (s.grade || '-') + '</td>' +
-          '<td title="' + escapeHtml(s.preferredLocation || '-') + '"><span class="admin-student-center-ellipsis">' + escapeHtml(s.preferredLocation || '-') + '</span></td>' +
+          '<td title="' + center + '"><span class="admin-student-center-ellipsis">' + center + '</span></td>' +
           '<td>' + courseSummaryHtml + '</td>' +
           '<td>' + statusSummaryHtml + '</td>' +
           '<td><span class="' + learningClass + '">' + learningStatus + '</span><br><span class="mini-muted">' + learningType + '</span>' + privateLessonText + '</td>' +
@@ -49675,42 +49681,28 @@
       const keyword = filter.keyword.toLowerCase();
       const selectedGrade = filter.grade;
       const selectedLocation = filter.location;
-      const selectedCourse = filter.course;
       const selectedCourseStatus = filter.courseStatus;
       const selectedPayment = filter.payment;
       const selectedOverdue = filter.overdue;
       const selectedLearningStatus = filter.learningStatus;
       return (Array.isArray(sourceStudents) ? sourceStudents : students).filter(function(s) {
-        const enrollments = getStudentCourseEnrollments(s, { records: enrollmentRecords });
-        const enrollmentCourses = enrollments.map(getCourseForEnrollment).filter(Boolean);
-        const locationTexts = enrollmentCourses.flatMap(getCourseLocations);
+        if (selectedGrade !== 'ทั้งหมด' && s.grade !== selectedGrade) return false;
+        if (!adminStudentMatchesCenter(s, selectedLocation)) return false;
+        if (selectedLearningStatus !== 'ทั้งหมด' && (s.learningStatus || s.status || 'เรียนอยู่') !== selectedLearningStatus) return false;
         const hasOverdue = Array.isArray(s.overdueMonths) && s.overdueMonths.length > 0;
-        const enrollmentText = enrollments.map(function(enrollment) { return [enrollment.courseName, enrollment.courseStatus, enrollment.paymentStatus].join(' '); }).join(' ');
-        const text = [s.name, s.nickname, s.parentName, s.phone, s.lineId, s.school, s.preferredLocation, s.memberId, s.grade, enrollmentText, s.course, s.courseStatus, s.paymentStatus].join(' ').toLowerCase();
-        return (!keyword || text.includes(keyword)) &&
-          (selectedGrade === 'ทั้งหมด' || s.grade === selectedGrade) &&
-          (selectedLocation === 'ทั้งหมด' || locationTexts.includes(selectedLocation) || s.preferredLocation === selectedLocation) &&
-          (selectedCourse === 'ทั้งหมด' || enrollments.some(function(enrollment) { return String(enrollment.courseId) === String(selectedCourse); })) &&
-          (selectedCourseStatus === 'ทั้งหมด' || (selectedCourseStatus === 'ยังไม่ได้สมัครคอร์ส' ? !enrollments.length : enrollments.some(function(enrollment) { return enrollment.courseStatus === selectedCourseStatus; }))) &&
-          (selectedPayment === 'ทั้งหมด' || enrollments.some(function(enrollment) { return enrollment.paymentStatus === selectedPayment; }) || s.paymentStatus === selectedPayment) &&
-          (selectedLearningStatus === 'ทั้งหมด' || (s.learningStatus || s.status || 'เรียนอยู่') === selectedLearningStatus) &&
-          (selectedOverdue === 'ทั้งหมด' || (selectedOverdue === 'มีค้างชำระ' ? hasOverdue : !hasOverdue));
+        if (selectedOverdue !== 'ทั้งหมด' && hasOverdue !== (selectedOverdue === 'มีค้างชำระ')) return false;
+        const text = [s.name, s.nickname, s.parentName, s.phone, s.lineId, s.school, getAdminStudentCenter(s), s.memberId, s.studentId, s.grade].join(' ').toLowerCase();
+        if (keyword && !text.includes(keyword)) return false;
+        if (selectedCourseStatus === 'ทั้งหมด' && selectedPayment === 'ทั้งหมด') return true;
+        const enrollments = getStudentCourseEnrollments(s, { records: enrollmentRecords });
+        return (selectedCourseStatus === 'ทั้งหมด' || (selectedCourseStatus === 'ยังไม่ได้สมัครคอร์ส' ? !enrollments.length : enrollments.some(function(enrollment) { return enrollment.courseStatus === selectedCourseStatus; }))) &&
+          (selectedPayment === 'ทั้งหมด' || enrollments.some(function(enrollment) { return enrollment.paymentStatus === selectedPayment; }) || s.paymentStatus === selectedPayment);
       });
-    }
-
-    function renderStudentCourseFilterOptions() {
-      const select = getElement('studentCourseFilter');
-      if (!select) return;
-      const current = select.value || 'ทั้งหมด';
-      select.innerHTML = '<option value="ทั้งหมด">ทั้งหมด</option>' + sortCoursesByGrade(courses).map(function(c) {
-        return '<option value="' + c.id + '">' + c.grade + ' · ' + c.name + '</option>';
-      }).join('');
-      select.value = Array.from(select.options).some(function(o) { return o.value === current; }) ? current : 'ทั้งหมด';
     }
 
     function clearStudentFilters() {
       ['studentSearchKeyword'].forEach(function(id) { if (getElement(id)) getElement(id).value = ''; });
-      ['studentGradeFilter','studentLocationFilter','studentCourseFilter','studentCourseStatusFilter','studentPaymentFilter','studentLearningStatusFilter','studentOverdueFilter'].forEach(function(id) { if (getElement(id)) getElement(id).value = 'ทั้งหมด'; });
+      ['studentGradeFilter','studentLocationFilter','studentCourseStatusFilter','studentPaymentFilter','studentLearningStatusFilter','studentOverdueFilter'].forEach(function(id) { if (getElement(id)) getElement(id).value = 'ทั้งหมด'; });
       renderAdminStudents();
     }
 

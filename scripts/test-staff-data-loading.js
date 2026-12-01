@@ -497,7 +497,7 @@ test('account change discards a pending list and CSV reads the full legacy histo
 test('student search scans bounded grade pages and can continue to a legacy match without an index',async()=>{
  const h=setup();
  const rows=Array.from({length:106},(_,index)=>({id:String(index).padStart(3,'0'),grade:'ม.1'}));
- rows[104].course='ชื่อคอร์สเก่า';
+ rows[104].studentId='LEGACY-104';
  const reads=[];
  h.c.adminStudentPerPage=20;
  h.c.firebase={firestore:{FieldPath:{documentId:()=> '__name__'}}};
@@ -520,9 +520,9 @@ test('student search scans bounded grade pages and can continue to a legacy matc
  }};
  h.c.firebaseSnapshotItems=snapshot=>snapshot.docs.map(doc=>doc.data());
  h.c.loadCourseEnrollmentsForStudentPage=async()=>[];
- h.c.getVisibleAdminStudents=(students,filter)=>students.filter(student=>student.course?.includes(filter.keyword));
- const filter={grade:'ม.1',keyword:'คอร์สเก่า',course:'ทั้งหมด',courseStatus:'ทั้งหมด',payment:'ทั้งหมด',location:'ทั้งหมด',learningStatus:'ทั้งหมด',overdue:'ทั้งหมด'};
- vm.runInContext(source('readAdminStudentBatch')+'\n'+source('readAdminStudentMatches'),h.c);
+ const filter={grade:'ม.1',keyword:'legacy-104',courseStatus:'ทั้งหมด',payment:'ทั้งหมด',location:'ทั้งหมด',learningStatus:'ทั้งหมด',overdue:'ทั้งหมด'};
+ const helpers=['readAdminStudentBatch','readAdminStudentMatches','getVisibleAdminStudents','adminStudentMatchesCenter','getAdminStudentCenter','normalizeOnlineLocation','tfNormalizeCenterText'];
+ vm.runInContext(helpers.map(source).join('\n'),h.c);
  const first=await h.c.readAdminStudentMatches(filter,null,()=>true);
  assert.equal(first.students.length,0);
  assert.equal(first.hasMore,true);
@@ -532,6 +532,38 @@ test('student search scans bounded grade pages and can continue to a legacy matc
  assert.equal(next.hasMore,false);
  const all=await h.c.readAdminStudentMatches(filter,null,()=>true,true);
  assert.equal(all.students[0].id,'104');
+});
+
+test('admin roster filters by the student center and loads enrollments only for visible rows',async()=>{
+ const h=setup();
+ const location='IDEA CLUB ศูนย์ นครสวรรค์';
+ const filter={grade:'ทั้งหมด',keyword:'',courseStatus:'ทั้งหมด',payment:'ทั้งหมด',location,learningStatus:'ทั้งหมด',overdue:'ทั้งหมด'};
+ const rows=[
+  {id:'current',preferredLocation:location},
+  {id:'legacy',location:'นครสวรรค์'},
+  {id:'legacy-center',preferredLocation:' ',center:'นครสวรรค์'},
+  {id:'other-center',preferredLocation:'IDEA CLUB ศูนย์ หนองฉาง',location},
+  {id:'course-only',course:'คอร์สที่นครสวรรค์'}
+ ];
+ const expected=['current','legacy','legacy-center'];
+ const requests=[];
+ h.c.adminStudentPerPage=20;
+ h.c.readAdminStudentBatch=async()=>({docs:rows});
+ h.c.firebaseSnapshotItems=snapshot=>snapshot.docs;
+ h.c.loadCourseEnrollmentsForStudentPage=async students=>{
+  requests.push(Array.from(students,student=>student.id));
+  return [];
+ };
+ const helpers=['readAdminStudentMatches','getVisibleAdminStudents','adminStudentMatchesCenter','getAdminStudentCenter','normalizeOnlineLocation','tfNormalizeCenterText'];
+ vm.runInContext(helpers.map(source).join('\n'),h.c);
+ const ids=students=>Array.from(students,student=>student.id);
+ assert.deepEqual(ids(h.c.getVisibleAdminStudents(rows,filter)),expected);
+ assert.deepEqual(ids(h.c.getVisibleAdminStudents(rows,{...filter,location:'ทั้งหมด',keyword:'คอร์สที่นครสวรรค์'})),[]);
+ const view=await h.c.readAdminStudentMatches(filter,null,()=>true);
+ const exported=await h.c.readAdminStudentMatches(filter,null,()=>true,true);
+ assert.deepEqual(ids(view.students),expected);
+ assert.deepEqual(ids(exported.students),expected);
+ assert.deepEqual(requests,[expected]);
 });
 
 test('course catalog upgrades an existing capped list once and keeps legacy courses',async()=>{

@@ -46,10 +46,9 @@ test('a failed identity query does not silently present a partial enrollment lis
 });
 
 test('default student pagination advances by the same 20 records that are displayed', async () => {
-  const sourceStart = html.indexOf('    async function readAdminStudentBatch(');
+  const sourceStart = html.indexOf('    function getAdminStudentCenter(');
   const sourceEnd = html.indexOf('    function scheduleAdminStudentServerLoad(', sourceStart);
   const docs = Array.from({ length: 45 }, (_, i) => ({ id: String(i).padStart(2, '0'), data: () => ({ name: 'student' }) }));
-  const filter = { keyword: '', grade: 'ทั้งหมด', location: 'ทั้งหมด', course: 'ทั้งหมด', courseStatus: 'ทั้งหมด', payment: 'ทั้งหมด', learningStatus: 'ทั้งหมด', overdue: 'ทั้งหมด' };
   const c = {
     isQuotaOptimizedLoadingEnabled: () => true, isStudentSearchIndexEnabled: () => false,
     firebaseReady: true, firebase: { firestore: { FieldPath: { documentId: () => '__name__' } } },
@@ -57,7 +56,7 @@ test('default student pagination advances by the same 20 records that are displa
       orderBy: () => query, limit: n => { limit = n; return query; }, startAfter: d => { after = d; return query; },
       get: async () => { const begin = after ? docs.indexOf(after) + 1 : 0; const page = docs.slice(begin, begin + limit); return { docs: page, size: page.length }; }
     }; return query; } },
-    getAdminStudentServerFilterState: () => filter, getAdminStudentServerFilterKey: () => JSON.stringify(filter), getElement: () => null,
+    getElement: () => null,
     firebaseUser: {uid:'admin'}, studentDataSessionVersion: 1, isStaffTabVisible:()=>true, canUseAdminTabOperation:()=>true,
     getVisibleAdminStudents: rows=>rows, firestoreQuotaBlocked:false, STAFF_PAGE_CACHE_MS:300000,
     firebaseSnapshotItems: snapshot => snapshot.docs.map(d => ({ firebaseDocId: d.id })),
