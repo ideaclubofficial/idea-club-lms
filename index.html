@@ -9188,6 +9188,9 @@
                 </div>
               </div>
 
+              <label for="adminOnDemandPublishAt">เผยแพร่วันที่และเวลา (เวลาไทย · ไม่ระบุ = เผยแพร่ทันที)</label>
+              <input id="adminOnDemandPublishAt" type="datetime-local" />
+
               <label>ลิงก์เอกสาร / เว็บประกอบบทเรียน</label>
               <textarea id="adminOnDemandPdfFiles" placeholder="ใส่ 1 ไฟล์ต่อ 1 บรรทัด เช่น
 ชีทเรียน ระบบย่อยอาหาร | https://drive.google.com/...
@@ -9257,6 +9260,7 @@
                     <th class="sortable" onclick="setOnDemandSort('playlistName')">ชุดคลิป</th>
                     <th class="sortable" onclick="setOnDemandSort('clipTitle')">ชื่อคลิป</th>
                     <th class="sortable" onclick="setOnDemandSort('clipDate')">วันที่</th>
+                    <th>เผยแพร่</th>
                     <th>ลิงก์วิดีโอ</th>
                     <th>ไฟล์ PDF</th>
                     <th>จัดการ</th>
@@ -13916,6 +13920,7 @@
     const onDemandClips = [];
     let studentActiveOnDemandClipId = '';
     let studentActiveOnDemandPlayingId = '';
+    let studentOnDemandPublishTimer;
     let odYtApiReady = false;
     let odYtApiLoading = false;
     let odYtPendingVideoId = '';
@@ -25166,7 +25171,7 @@
 
     function openStudentOnDemandDocument(clipId, url) {
       const item = onDemandClips.find(function(clip) { return getOnDemandClipId(clip) === String(clipId || ''); });
-      if (!item || !isStudentLearningFeatureReady('onDemand') || !studentCanAccessOnDemandGrade(item.grade) ||
+      if (!item || !isOnDemandClipPublished(item) || !isStudentLearningFeatureReady('onDemand') || !studentCanAccessOnDemandGrade(item.grade) ||
           !getLinkedOnDemandPdfFiles(item).some(function(file) { return file.url === url; })) {
         alert('ไม่มีสิทธิ์ดูเอกสาร On-demand นี้');
         return;
@@ -25425,6 +25430,24 @@
       '</div>';
     }
 
+    function parseOnDemandPublishAt(input) {
+      if (input.validity.badInput) throw new Error('กรุณากรอกวันและเวลาเผยแพร่ให้ครบถ้วน');
+      if (!input.value) return null;
+      const date = new Date(input.value + ':00+07:00');
+      if (!Number.isFinite(date.getTime())) throw new Error('วันและเวลาเผยแพร่ไม่ถูกต้อง');
+      return date.getTime();
+    }
+
+    function formatOnDemandPublishInput(publishAt) {
+      if (!Number.isFinite(publishAt)) return '';
+      // datetime-local values represent Bangkok wall time, not the device timezone.
+      return new Date(publishAt + 7 * 60 * 60 * 1000).toISOString().slice(0, 16);
+    }
+
+    function isOnDemandClipPublished(item, now = Date.now()) {
+      return item.publishAt == null || (Number.isFinite(item.publishAt) && item.publishAt <= now);
+    }
+
     async function saveOnDemandSettings() {
       const subject = getElement('adminOnDemandSubject').value;
       const grade = getElement('adminOnDemandGrade').value;
@@ -25443,18 +25466,20 @@
       }
 
       try {
+        const publishAt = parseOnDemandPublishAt(getElement('adminOnDemandPublishAt'));
         if (editingId) {
           const item = onDemandClips.find(function(p) { return String(p.id) === String(editingId); });
           if (item) {
-            Object.assign(item, { courseId: '', subject: subject, grade: grade, playlistName: playlistName, clipTitle: clipTitle, clipDate: clipDate, link: link, pdfFiles: pdfFiles, updatedAtText: nowText });
-            await setFirebaseDocument('onDemandClips', item);
+            const updated = Object.assign({}, item, { courseId: '', subject: subject, grade: grade, playlistName: playlistName, clipTitle: clipTitle, clipDate: clipDate, publishAt: publishAt, link: link, pdfFiles: pdfFiles, updatedAtText: nowText });
+            await setFirebaseDocument('onDemandClips', updated);
+            Object.assign(item, updated);
           }
           getElement('videoSaveResult').textContent = 'แก้ไข ชุดคลิป / คลิป On-demand เรียบร้อย';
         } else {
           const newId = createFirebaseDocId('onDemandClips');
-          const newItem = { id: newId, firebaseDocId: newId, courseId: '', subject: subject, grade: grade, playlistName: playlistName, clipTitle: clipTitle, clipDate: clipDate, link: link, pdfFiles: pdfFiles, createdAtText: nowText, updatedAtText: nowText };
-          onDemandClips.push(newItem);
+          const newItem = { id: newId, firebaseDocId: newId, courseId: '', subject: subject, grade: grade, playlistName: playlistName, clipTitle: clipTitle, clipDate: clipDate, publishAt: publishAt, link: link, pdfFiles: pdfFiles, createdAtText: nowText, updatedAtText: nowText };
           await setFirebaseDocument('onDemandClips', newItem);
+          onDemandClips.push(newItem);
           getElement('videoSaveResult').textContent = 'เพิ่ม ชุดคลิป / คลิป On-demand เรียบร้อย';
         }
       } catch (error) {
@@ -25562,8 +25587,13 @@
       const start = (adminOnDemandCurrentPage - 1) * LIST_PAGE_SIZE;
       const pageItems = filtered.slice(start, start + LIST_PAGE_SIZE);
       tbody.innerHTML = pageItems.length ? pageItems.map(function(item) {
-        return '<tr><td>' + escapeHtml(item.subject || '-') + '</td><td>' + escapeHtml(item.grade || '-') + '</td><td>' + escapeHtml(item.playlistName || '-') + '</td><td>' + escapeHtml(item.clipTitle || '-') + '</td><td>' + escapeHtml(formatOnDemandClipDate(item)) + '</td><td>' + renderAdminOnDemandVideoLinkCell(item) + '</td><td>' + renderAdminOnDemandPdfLinkCell(item) + '</td><td><button class="btn btn-blue" type="button" onclick="' + actionCall('editOnDemand', item.id) + '">แก้ไข</button><button class="btn btn-red" type="button" onclick="' + actionCall('deleteOnDemandClip', item.id) + '">ลบ</button></td></tr>';
-      }).join('') : '<tr><td colspan="8">ไม่พบคลิป On-demand ตามวิชาและระดับชั้นที่เลือก</td></tr>';
+        const published = isOnDemandClipPublished(item);
+        const publishLabel = published ? 'เผยแพร่แล้ว' : 'รอเผยแพร่';
+        const publishDate = Number.isFinite(item.publishAt) ? new Date(item.publishAt).toLocaleString('th-TH', {
+          timeZone: 'Asia/Bangkok', day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit'
+        }) : '';
+        return '<tr><td>' + escapeHtml(item.subject || '-') + '</td><td>' + escapeHtml(item.grade || '-') + '</td><td>' + escapeHtml(item.playlistName || '-') + '</td><td>' + escapeHtml(item.clipTitle || '-') + '</td><td>' + escapeHtml(formatOnDemandClipDate(item)) + '</td><td>' + publishLabel + (publishDate ? '<br>' + escapeHtml(publishDate) : '') + '</td><td>' + renderAdminOnDemandVideoLinkCell(item) + '</td><td>' + renderAdminOnDemandPdfLinkCell(item) + '</td><td><button class="btn btn-blue" type="button" onclick="' + actionCall('editOnDemand', item.id) + '">แก้ไข</button><button class="btn btn-red" type="button" onclick="' + actionCall('deleteOnDemandClip', item.id) + '">ลบ</button></td></tr>';
+      }).join('') : '<tr><td colspan="9">ไม่พบคลิป On-demand ตามวิชาและระดับชั้นที่เลือก</td></tr>';
       renderTablePagination('adminOnDemandPagination', adminOnDemandCurrentPage, totalPages, filtered.length, 'changeAdminOnDemandPage');
     }
 
@@ -25587,12 +25617,14 @@
           '<div><label>ชื่อชุดคลิป</label><input id="bubbleOnDemandClipName" type="text" value="' + escapeHtml(item.playlistName || '') + '"></div>' +
           '<div><label>วันที่คลิป</label><input id="bubbleOnDemandClipDate" type="date" value="' + escapeHtml(item.clipDate || '') + '"></div>' +
         '</div>' +
+        '<label for="bubbleOnDemandPublishAt">เผยแพร่วันที่และเวลา (เวลาไทย · ไม่ระบุ = เผยแพร่ทันที)</label><input id="bubbleOnDemandPublishAt" type="datetime-local" value="' + formatOnDemandPublishInput(item.publishAt) + '">' +
+        '<br><br>' +
         '<label>ชื่อคลิป / บทเรียน</label><input id="bubbleOnDemandTitle" type="text" value="' + item.clipTitle + '">' +
         '<br><br><label>ลิงก์วิดีโอ On-demand</label><input id="bubbleOnDemandLink" type="url" value="' + item.link + '">' +
         '<br><br><label>ลิงก์เอกสาร / เว็บประกอบบทเรียน</label><textarea id="bubbleOnDemandPdfFiles" placeholder="ชีทเรียน | https://drive.google.com/...&#10;แบบฝึกหัดออนไลน์ | https://example.com/...">' + pdfFilesToText(item.pdfFiles) + '</textarea>' +
         '<p class="mini-muted">ใส่ 1 รายการต่อ 1 บรรทัด รูปแบบ: ชื่อรายการ | ลิงก์ รองรับทั้ง Google Drive, PDF direct และเว็บอื่น ๆ</p>' +
         '<button class="btn btn-green" type="button" onclick="openOnDemandDocDriveFolder()">เปิด Google Drive</button>',
-        function() {
+        async function() {
           const playlistName = bubbleValue('bubbleOnDemandClipName');
           const clipTitle = bubbleValue('bubbleOnDemandTitle');
           const link = bubbleValue('bubbleOnDemandLink');
@@ -25603,18 +25635,20 @@
             getElement('editBubbleResult').style.color = '#dc2626';
             return;
           }
-          Object.assign(item, {
+          const updated = Object.assign({}, item, {
             courseId: '',
             subject: bubbleSelectValue('bubbleOnDemandSubject'),
             grade: bubbleSelectValue('bubbleOnDemandGrade'),
             playlistName: playlistName,
             clipTitle: clipTitle,
             clipDate: clipDate,
+            publishAt: parseOnDemandPublishAt(getElement('bubbleOnDemandPublishAt')),
             link: link,
             pdfFiles: pdfFiles,
             updatedAtText: new Date().toLocaleString('th-TH')
           });
-          setFirebaseDocument('onDemandClips', item).catch(function(error) { console.error('save ondemand firebase error:', error); });
+          await setFirebaseDocument('onDemandClips', updated);
+          Object.assign(item, updated);
           renderOnDemandTable();
           updateStudentCourseDisplay();
           closeEditBubble();
@@ -25648,6 +25682,7 @@
       getElement('adminOnDemandTitle').value = '';
       getElement('adminOnDemandLink').value = '';
       if (getElement('adminOnDemandClipDate')) getElement('adminOnDemandClipDate').value = '';
+      getElement('adminOnDemandPublishAt').value = '';
       if (getElement('adminOnDemandPdfFiles')) getElement('adminOnDemandPdfFiles').value = '';
       if (clearMessage !== false) getElement('videoSaveResult').textContent = '';
     }
@@ -34604,11 +34639,11 @@
       box.innerHTML = renderStudentOnlineRoomCard(grade, location, room, false);
     }
 
-    function refreshStudentOnDemandFilter() {
+    function refreshStudentOnDemandFilter(preservePlayback = false) {
       const profileGrade = currentStudent && currentStudent.grade ? currentStudent.grade : getProfileGrade();
       const entitledCourses = getStudentMediaEntitledCourses(currentStudent);
-      renderStudentOnDemandClasses(entitledCourses, profileGrade);
-      renderStudentMobileOnDemandClasses(entitledCourses, profileGrade);
+      renderStudentOnDemandClasses(entitledCourses, profileGrade, preservePlayback);
+      renderStudentMobileOnDemandClasses(entitledCourses, profileGrade, preservePlayback);
     }
 
     function syncStudentOnDemandSubjectFilter(sourceId) {
@@ -34641,11 +34676,31 @@
     function getStudentOnDemandClips(courseList, grade, subjectFilter) {
       if (!studentHasOnDemandCourseAccess(courseList)) return [];
       const selectedSubject = subjectFilter || 'ทั้งหมด';
+      const now = Date.now();
       return onDemandClips.filter(function(item) {
         const gradeMatched = item.grade === grade;
         const subjectMatched = selectedSubject === 'ทั้งหมด' || item.subject === selectedSubject;
-        return gradeMatched && subjectMatched;
+        return gradeMatched && subjectMatched && isOnDemandClipPublished(item, now);
       }).slice().sort(compareOnDemandClipsLatestFirst);
+    }
+
+    function scheduleStudentOnDemandRefresh(courseList, grade) {
+      clearTimeout(studentOnDemandPublishTimer);
+      if (!isCurrentStudentSession() || activeStudentLearningView !== 'onDemand' ||
+          !isStudentLearningFeatureReady('onDemand') || !studentHasOnDemandCourseAccess(courseList)) return;
+      const now = Date.now();
+      let next = Infinity;
+      for (const item of onDemandClips) {
+        if (item.grade === grade && Number.isFinite(item.publishAt) && item.publishAt > now) {
+          next = Math.min(next, item.publishAt);
+        }
+      }
+      if (next === Infinity) return;
+      studentOnDemandPublishTimer = setTimeout(function() {
+        if (!isCurrentStudentSession() || activeStudentLearningView !== 'onDemand' || !isStudentLearningFeatureReady('onDemand')) return;
+        if (Date.now() >= next) refreshStudentOnDemandFilter(true);
+        else scheduleStudentOnDemandRefresh(courseList, grade);
+      }, Math.min(next - now, 2147483647));
     }
 
     function renderStudentOnDemandSubjectOptions(grade, courseList) {
@@ -34720,6 +34775,7 @@
     }
 
     function stopStudentOnDemandPlayback() {
+      clearTimeout(studentOnDemandPublishTimer);
       studentActiveOnDemandClipId = '';
       studentActiveOnDemandPlayingId = '';
       odYtPendingVideoId = '';
@@ -34797,7 +34853,7 @@
 
     function launchOnDemandYouTubePlayer(id) {
       var item = onDemandClips.find(function(p) { return getOnDemandClipId(p) === String(id || ''); });
-      if (!item || !isStudentLearningFeatureReady('onDemand') || !studentCanAccessOnDemandGrade(item.grade)) {
+      if (!item || !isOnDemandClipPublished(item) || !isStudentLearningFeatureReady('onDemand') || !studentCanAccessOnDemandGrade(item.grade)) {
         alert(isStudentLimitedAccess(currentStudent) ? getStudentLimitedAccessMessage(currentStudent) : 'ไม่มีสิทธิ์ดูคลิป On-demand นี้'); return;
       }
       if (!item || !item.link) { alert('ยังไม่ได้เพิ่มลิงก์คลิปนี้'); return; }
@@ -34805,6 +34861,7 @@
       if (!videoId) { window.open(item.link, '_blank'); return; }
       var clipId = getOnDemandClipId(item);
       studentActiveOnDemandClipId = clipId;
+      studentActiveOnDemandPlayingId = clipId;
       odYtProgressIntervals.forEach(function(iv) { clearInterval(iv); });
       odYtProgressIntervals = [];
       var screens = Array.from(document.querySelectorAll('.student-ondemand-screen')).filter(function(el) { return el.offsetWidth > 0; });
@@ -34824,7 +34881,7 @@
       launchOnDemandYouTubePlayer(id);
     }
 
-    function renderStudentOnDemandExperience(courseList, grade, target) {
+    function renderStudentOnDemandExperience(courseList, grade, target, preservePlayback) {
       const box = getElement(target && target.containerId);
       if (!box) return;
       if (typeof isCurrentStudentSession === 'function' && isCurrentStudentSession() && !isStudentLearningFeatureReady('onDemand')) { box.innerHTML = ''; return; }
@@ -34868,6 +34925,12 @@
         '</button>';
       }).join('');
 
+      if (preservePlayback && studentActiveOnDemandPlayingId === activeId && box.querySelector('.od-yt-player')) {
+        box.querySelector('.student-ondemand-count').textContent = playlists.length + ' คลิป';
+        box.querySelector('.student-ondemand-cards').innerHTML = playlistHtml;
+        return;
+      }
+
       box.innerHTML =
         '<div class="student-ondemand-experience">' +
           '<div class="student-ondemand-player">' +
@@ -34904,8 +34967,9 @@
         '</div>';
     }
 
-    function renderStudentOnDemandClasses(courseList, grade) {
-      renderStudentOnDemandExperience(courseList, grade, { containerId: 'studentOnDemandList', mobile: false });
+    function renderStudentOnDemandClasses(courseList, grade, preservePlayback) {
+      scheduleStudentOnDemandRefresh(courseList, grade);
+      renderStudentOnDemandExperience(courseList, grade, { containerId: 'studentOnDemandList', mobile: false }, preservePlayback);
     }
 
     function getYouTubeThumbnailUrl(url) {
@@ -34932,8 +34996,8 @@
       box.innerHTML = renderStudentOnlineRoomCard(grade, location, room, true);
     }
 
-    function renderStudentMobileOnDemandClasses(courseList, grade) {
-      renderStudentOnDemandExperience(courseList, grade, { containerId: 'studentMobileOnDemandList', mobile: true });
+    function renderStudentMobileOnDemandClasses(courseList, grade, preservePlayback) {
+      renderStudentOnDemandExperience(courseList, grade, { containerId: 'studentMobileOnDemandList', mobile: true }, preservePlayback);
     }
 
     function getStudentMobileOneOnOneSessions() {
@@ -35029,7 +35093,9 @@
         alert('คอร์สนี้ยังไม่แถมคลิป On-demand');
         return;
       }
-      const item = onDemandClips.slice().sort(compareOnDemandClipsLatestFirst).find(function(p) { return !c.grade || p.grade === c.grade; });
+      const item = onDemandClips.filter(function(p) {
+        return (!c.grade || p.grade === c.grade) && isOnDemandClipPublished(p);
+      }).sort(compareOnDemandClipsLatestFirst)[0];
       if (!item || !item.link) {
         alert('ยังไม่ได้เพิ่มคลิป On-demand สำหรับระดับชั้นนี้');
         return;
