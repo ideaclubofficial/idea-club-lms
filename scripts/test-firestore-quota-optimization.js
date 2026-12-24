@@ -104,7 +104,8 @@ test('attendance loads the complete day roster without replacing the shared stud
   const end = html.indexOf('    function getAttendanceRosterStudents(', start);
   const loader = html.slice(start, end);
   assert.match(loader, /getAttendanceCoursesForDate\(targetDate\)/);
-  assert.match(loader, /where\('grade', 'in', gradeChunk\)\.get\(\)/);
+  assert.match(loader, /readScopedCourseRoster\(dayCourses, isCurrent, false\)/);
+  assert.doesNotMatch(loader, /getFirebaseCollection\('students'|where\('grade'/);
   assert.match(loader, /mergeStudentEntityRecords\(loadedStudents\)/);
   assert.doesNotMatch(loader, /replaceArray\(students/);
   assert.match(html, /function syncPickupListFromStudents\(\)[\s\S]*getAttendanceRosterStudents\(\)\.forEach/);

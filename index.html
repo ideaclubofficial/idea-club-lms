@@ -5655,6 +5655,12 @@
           </section>
 
           <section id="teacher-students" class="teacher-tab hidden">
+            <div id="teacherRosterCourseControls" class="test-actions hidden">
+              <label for="teacherRosterCourse">คอร์สที่ต้องการดูรายชื่อ</label>
+              <select id="teacherRosterCourse" onchange="loadTeacherRoster()"></select>
+              <button type="button" class="btn btn-dark" onclick="loadTeacherRoster(true)">โหลดรายชื่อใหม่</button>
+              <span id="teacherRosterStatus" role="status"></span>
+            </div>
             <div id="teacherMobileStudents" class="teacher-mobile-students">
               <div class="teacher-mobile-hero-card">
                 <h2>รายชื่อนักเรียน</h2>
@@ -5830,6 +5836,7 @@
                 <div id="attendanceMobileTodayCourses" style="margin-top:12px;"></div>
                 <div class="teacher-mobile-actions">
                   <button class="btn btn-dark" type="button" onclick="refreshAttendanceData()">รีเฟรชข้อมูล</button>
+                  <button class="btn btn-dark" type="button" onclick="refreshAttendanceData(true)">ค้นหารายชื่อแบบเดิม</button>
                 </div>
               </div>
 
@@ -5898,6 +5905,7 @@
                 <button class="btn btn-red" type="button" onclick="markAllPickup('ไม่มา')">ไม่มาทั้งหมด</button>
                 <button class="btn btn-blue" type="button" onclick="teacherSaveAttendance()">บันทึกเช็คชื่อ</button>
                 <button class="btn btn-dark" type="button" onclick="refreshAttendanceData()">รีเฟรชข้อมูล</button>
+                  <button class="btn btn-dark" type="button" onclick="refreshAttendanceData(true)">ค้นหารายชื่อแบบเดิม</button>
                 <button class="btn btn-dark" type="button" onclick="downloadAttendanceRosterPng()">บันทึกรูปใบรายชื่อ</button>
               </div>
 
@@ -7100,6 +7108,10 @@
                 <div class="payment-step-body">
                   <div class="payment-step-title">Preview ยอด แล้วบันทึก</div>
                   <p style="color:#6b7280; margin-bottom:12px;">ตรวจยอดที่นักเรียนจะเห็น เมื่อถูกต้องให้กดบันทึก</p>
+                  <div id="paymentRoundRosterCourseControls" class="hidden">
+                    <label for="paymentRoundRosterCourse">คอร์สสำหรับตรวจและสร้างยอด</label>
+                    <select id="paymentRoundRosterCourse" onchange="clearPaymentPreviewSelection(); changePaymentRoundMonth()"></select>
+                  </div>
                   <div id="paymentRecordPreviewSummary" class="dashboard-grid"></div>
                   <div id="paymentPreviewFilterBar" style="display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 8px;align-items:center;">
                     <input id="paymentPreviewFilterName" type="text" placeholder="ค้นหาชื่อ / Member ID" style="flex:1;min-width:140px;max-width:220px;" oninput="filterPaymentPreviewTable()" />
@@ -7249,11 +7261,12 @@
                 <tbody id="paymentTableBody"></tbody>
               </table>
             </div>
-            <div class="test-actions" style="margin-top:10px;">
+            <div id="paymentBundleSelectionActions" class="test-actions" style="margin-top:10px;">
               <button class="btn btn-dark" type="button" onclick="createPaymentBundleFromSelected()">สร้างยอดรวมจากรายการที่เลือก</button>
               <span id="paymentBundleSelectionHint" class="mini-muted">เลือกรายการรอชำระ/ค้างชำระหลายรายการเพื่อรวมยอด</span>
             </div>
             <div id="paymentTablePagination" class="test-actions" style="margin-top:10px;"></div>
+            <button id="paymentReviewLoadMore" class="btn btn-dark hidden" type="button" onclick="loadAdminPaymentReview(false, true)">โหลดรายการย้อนหลังเพิ่ม</button>
             <div id="paymentBundlePanel" class="form-box" style="margin-top:18px;"></div>
 
             <br />
@@ -12132,7 +12145,7 @@
       'admin-online-class': ['courses', 'onlineRooms', 'onlineDocuments'],
       'admin-online-documents': ['courses', 'onlineDocuments'],
       'admin-video': ['courses', 'onDemandClips'],
-      'admin-payment-round': ['paymentMonths', 'students', 'courses', 'courseEnrollments'],
+      'admin-payment-round': ['paymentMonths', 'courses'],
       'admin-payment': [],
       'admin-tuition-notices': [],
       'admin-private-lesson-billing': ['payments', 'monthlyPlanSessions'],
@@ -12156,7 +12169,7 @@
       // Attendance has its own date/grade-aware roster loader. Do not spend 50
       // reads on the generic first-page student query before loading that roster.
       'teacher-attendance': ['attendanceHistory'],
-      'teacher-students': ['students', 'courses', 'studentGamificationProfiles', 'gamificationRedemptions'],
+      'teacher-students': ['courses', 'monthlyPlanSessions', 'studentGamificationProfiles', 'gamificationRedemptions'],
       'teacher-tools': []
     };
     let staffCollectionStates = {};
@@ -12224,9 +12237,8 @@
     }
 
     function getStaffTabUnboundedCollections(tabId) {
-      if (tabId === 'teacher-students') return ['students', 'courses'];
-      if (!isQuotaOptimizedLoadingEnabled()) return [];
-      if (tabId === 'admin-payment-round') return ['students', 'courses', 'courseEnrollments'];
+      if (!isQuotaOptimizedLoadingEnabled()) return tabId === 'teacher-students' ? ['students', 'courses'] : [];
+      if (['teacher-students', 'admin-payment-round'].includes(tabId)) return ['courses'];
       return ['admin-students', 'admin-courses'].includes(tabId) ? ['courses'] : [];
     }
 
@@ -12373,7 +12385,8 @@
         if (!firebaseUser || firebaseUser.uid !== uid || studentDataSessionVersion !== version) return false;
         if (tabId === 'teacher-attendance' && !isAttendanceRosterReadyForDate(getPickupDateValue())) await loadAttendanceRosterForDate(getPickupDateValue());
         if (!firebaseUser || firebaseUser.uid !== uid || studentDataSessionVersion !== version) return false;
-        if (typeof loadStudentDisplayRecords === 'function') {
+        if (typeof loadStudentDisplayRecords === 'function' &&
+            !(tabId === 'teacher-students' && isQuotaOptimizedLoadingEnabled())) {
           const targets = getStaffCollectionTargets();
           const displayRecords = getStaffTabCollections(tabId).filter(function(name) { return !['students', 'teachers', 'courses'].includes(name); })
             .reduce(function(records, name) { return records.concat(targets[name] || []); }, []);
@@ -16665,7 +16678,12 @@
     function renderTeacherTabContent(tabId) {
       if (!requireStaffTabData(tabId)) return;
       renderTeacherCourseOptions();
-      if (tabId === 'teacher-students') renderTeacherStudents();
+      if (tabId === 'teacher-students') {
+        const optimized = isQuotaOptimizedLoadingEnabled();
+        getElement('teacherRosterCourseControls')?.classList.toggle('hidden', !optimized);
+        if (optimized) renderRosterCourseOptions('teacherRosterCourse', getTeacherVisibleCourses());
+        renderTeacherStudents();
+      }
       if (tabId === 'teacher-dashboard') { renderTodayTeachingList(); renderTeacherDashboardSummary(); }
       if (tabId === 'teacher-online') renderTeacherOnlineClasses();
       if (tabId === 'teacher-private-lessons') renderTeacherPrivateLessons();
@@ -17074,9 +17092,84 @@
       return fallback;
     }
 
+    function renderRosterCourseOptions(selectId, list) {
+      const select = getElement(selectId);
+      if (!select) return;
+      const selected = select.value;
+      select.innerHTML = '<option value="">เลือกคอร์ส</option>' + list.map(function(course) {
+        return '<option value="' + escapeHtml(course.id || course.firebaseDocId) + '">' +
+          escapeHtml([course.name, course.grade, getCourseLocationsText(course)].filter(Boolean).join(' · ')) + '</option>';
+      }).join('') + '<option value="all">โหลดทุกคอร์ส</option>';
+      if (Array.from(select.options).some(function(option) { return option.value === selected; })) select.value = selected;
+    }
+
+    let teacherRosterState = null;
+
+    function getTeacherRosterRecords() {
+      const select = getElement('teacherRosterCourse');
+      if (!select || !isStaffTabVisible('teacher-students')) return null;
+      if (teacherRosterState?.uid !== firebaseUser?.uid || teacherRosterState?.version !== studentDataSessionVersion ||
+          teacherRosterState?.scope !== select.value || !teacherRosterState.records) return [];
+      return select.value === 'all' ? null : teacherRosterState.records;
+    }
+
+    async function loadTeacherRoster(force) {
+      const scope = getElement('teacherRosterCourse')?.value;
+      const status = getElement('teacherRosterStatus');
+      if (!isQuotaOptimizedLoadingEnabled() || !canOpenTeacherTab('teacher-students') || !firebaseUser || firestoreQuotaBlocked ||
+          !requireStaffTabData('teacher-students')) return;
+      teacherStudentsCurrentPage = 1;
+      if (!scope) {
+        teacherRosterState = null;
+        if (status) status.textContent = '';
+        renderTeacherStudents();
+        return;
+      }
+      const uid = firebaseUser.uid, version = studentDataSessionVersion;
+      const previous = teacherRosterState;
+      if (!force && previous?.uid === uid && previous.version === version && previous.scope === scope &&
+          (previous.records || previous.loading)) return;
+      const state = { uid: uid, version: version, scope: scope, records: null, loading: true };
+      teacherRosterState = state;
+      if (status) status.textContent = 'กำลังโหลดรายชื่อ…';
+      renderTeacherStudents();
+      const isCurrent = function() {
+        return teacherRosterState === state && firebaseUser?.uid === uid && studentDataSessionVersion === version;
+      };
+      try {
+        if (scope === 'all') {
+          await ensureStaffCollections(['students'], { force: !!force, unboundedCollections: ['students'] });
+          if (isCurrent()) state.records = [];
+        } else {
+          const course = getTeacherVisibleCourses().find(function(course) { return String(course.id || course.firebaseDocId) === scope; });
+          if (!course) throw new Error('ไม่พบคอร์ส');
+          const data = await readScopedCourseRoster([course], isCurrent, true);
+          if (isCurrent()) {
+            mergeStudentEntityRecords(data.students);
+            rebuildStudentLookupMap();
+            state.records = data.students.filter(function(student) {
+              return isStudentInTeacherCourseList(student, [course]) || data.enrollments.some(function(enrollment) {
+                return isCourseEnrollmentCurrent(enrollment) && enrollmentBelongsToStudent(enrollment, student);
+              });
+            });
+          }
+        }
+        if (isCurrent() && status) status.textContent = '';
+      } catch (error) {
+        markFirestoreQuotaExceeded(error);
+        if (isCurrent() && status) status.textContent = 'โหลดรายชื่อไม่สำเร็จ กรุณาลองใหม่';
+      } finally {
+        state.loading = false;
+        if (isCurrent()) renderTeacherStudents();
+      }
+    }
+
     function getTeacherStudentBaseList(teacherCourses) {
       const visibleCourses = teacherCourses || getTeacherVisibleCourses();
       const sessionKeys = getTeacherVisibleSessionCourseKeys();
+      const roster = isQuotaOptimizedLoadingEnabled() && typeof getTeacherRosterRecords === 'function'
+        ? getTeacherRosterRecords() : null;
+      if (roster) return roster.filter(isStudentVisibleToTeacher);
       const matched = students.filter(function(s) {
         if (!isStudentVisibleToTeacher(s)) return false;
         return isStudentInTeacherCourseList(s, visibleCourses) || isStudentMatchedByTeacherSessions(s, sessionKeys);
@@ -18142,6 +18235,47 @@
       return pending;
     }
 
+    async function readScopedCourseRoster(list, isCurrent, includeEnrollments) {
+      const keys = function(fields) {
+        return Array.from(new Set(list.flatMap(function(course) { return fields.map(function(field) {
+          return course[field];
+        }); }).filter(function(value) { return value !== undefined && value !== null && value !== ''; })));
+      };
+      const ids = Array.from(new Set(keys(['id', 'firebaseDocId', 'courseId']).flatMap(function(value) {
+        const id = String(value);
+        const numeric = Number(id);
+        return Number.isSafeInteger(numeric) && String(numeric) === id ? [id, numeric] : [id];
+      })));
+      const names = keys(['name', 'title', 'courseName']);
+      const studentCollection = db.collection('students');
+      const studentFilters = ['courseId', 'courseDocId', 'courseFirebaseDocId', 'registeredCourseId', 'enrolledCourseId', 'selectedCourseId', 'appliedCourseId'].map(function(field) {
+        return { field: field, values: ids };
+      }).concat(['course', 'courseName', 'registeredCourseName', 'enrolledCourseName'].map(function(field) {
+        return { field: field, values: field === 'course' ? Array.from(new Set(names.concat(ids))) : names };
+      }));
+      const [rows, enrollments] = await Promise.all([
+        typeof firebaseUser !== 'undefined' && typeof firebaseUser?.getIdToken === 'function'
+          ? readFirestoreFieldMatches('students', studentFilters, isCurrent)
+          : readReceiptQueryRows(studentFilters.flatMap(function(filter) {
+            return buildReceiptInQueries(studentCollection, filter.field, filter.values);
+          }), isCurrent),
+        includeEnrollments ? readReceiptQueryRows(buildReceiptInQueries(db.collection('courseEnrollments'), 'courseId', ids), isCurrent) : []
+      ]);
+      if (!isCurrent()) return { students: [], enrollments: [] };
+      const unresolved = enrollments.filter(function(enrollment) {
+        return isCourseEnrollmentCurrent(enrollment) && !rows.some(function(student) { return enrollmentBelongsToStudent(enrollment, student); });
+      });
+      if (unresolved.length) {
+        await loadStudentDisplayRecords(unresolved);
+        if (!isCurrent()) return { students: [], enrollments: [] };
+        const known = new Set(rows.map(getStudentEntityKey));
+        for (const student of students) {
+          if (!known.has(getStudentEntityKey(student)) && unresolved.some(function(enrollment) { return enrollmentBelongsToStudent(enrollment, student); })) rows.push(student);
+        }
+      }
+      return { students: rows, enrollments: enrollments };
+    }
+
     async function loadAttendanceRosterForDate(dateText, options) {
       options = options || {};
       const uid = String(firebaseUser && firebaseUser.uid || '');
@@ -18159,11 +18293,10 @@
         await ensureAttendanceCoursesLoaded();
         if (!firebaseUser || String(firebaseUser.uid || '') !== uid || studentDataSessionVersion !== version) return;
         const dayCourses = getAttendanceCoursesForDate(targetDate);
-        const grades = getAttendanceCourseGrades(dayCourses);
         const courseKeys = dayCourses.map(function(course) {
           return String(course.id || course.firebaseDocId || course.name || '').trim();
         }).filter(Boolean).sort();
-        const queryKey = uid + '|courses|' + courseKeys.join('|') + '|grades|' + grades.join('|');
+        const queryKey = uid + '|courses|' + courseKeys.join('|') + '|legacy:' + !!options.legacy;
         const cached = attendanceRosterCache.get(queryKey);
         if (!options.force && cached && Date.now() - cached.loadedAtMs < 60000) {
           if (requestSequence === attendanceRosterLoadSequence) {
@@ -18172,31 +18305,19 @@
           return;
         }
 
-        let loadedStudents = [];
-        if (grades.length) {
-          for (let index = 0; index < grades.length; index += 10) {
-            const gradeChunk = grades.slice(index, index + 10);
-            let snapshot;
-            try {
-              snapshot = await db.collection('students').where('grade', 'in', gradeChunk).get();
-            } catch (error) {
-              markFirestoreQuotaExceeded(error);
-              throw error;
-            }
-            snapshot.docs.forEach(function(docSnap) {
-              rememberFirebaseDocument('students', docSnap.id);
-              const student = Object.assign({ firebaseDocId: docSnap.id }, docSnap.data());
-              if (student.deleted !== true) loadedStudents.push(student);
-            });
-          }
-        } else if (dayCourses.length) {
-          // Malformed legacy courses may not have a grade. Completeness is more
-          // important than showing an empty panel, so use a one-shot fallback.
-          const status = { failed: false };
-          loadedStudents = await getFirebaseCollection('students', false, status, { unbounded: true });
-          if (status.failed) throw new Error('โหลดข้อมูลนักเรียนสำหรับเช็คชื่อไม่สำเร็จ');
+        const isCurrent = function() {
+          return firebaseUser?.uid === uid && studentDataSessionVersion === version && requestSequence === attendanceRosterLoadSequence;
+        };
+        let loadedStudents;
+        if (options.legacy) {
+          const studentCollection = db.collection('students');
+          const grades = getAttendanceCourseGrades(dayCourses);
+          const queries = grades.length ? buildReceiptInQueries(studentCollection, 'grade', grades) : dayCourses.length ? [studentCollection] : [];
+          loadedStudents = await readReceiptQueryRows(queries, isCurrent);
+        } else {
+          loadedStudents = (await readScopedCourseRoster(dayCourses, isCurrent, false)).students;
         }
-        if (!firebaseUser || String(firebaseUser.uid || '') !== uid || studentDataSessionVersion !== version) return;
+        if (!isCurrent()) return;
         mergeStudentEntityRecords(loadedStudents);
 
         const teacherCourseIds = dayCourses.map(function(course) {
@@ -18324,14 +18445,14 @@
       return 'ยังไม่เช็คชื่อ';
     }
 
-    async function refreshAttendanceData() {
+    async function refreshAttendanceData(legacyRoster) {
       const uid = firebaseUser && firebaseUser.uid;
       const version = studentDataSessionVersion;
       setAttendanceResult('กำลังโหลดข้อมูลล่าสุด...', '#6b7280');
       try {
         await Promise.all([
-          ensureStaffCollections(['attendanceHistory'], { force: true }),
-          loadAttendanceRosterForDate(getPickupDateValue(), { force: true })
+          legacyRoster === true ? Promise.resolve() : ensureStaffCollections(['attendanceHistory'], { force: true }),
+          loadAttendanceRosterForDate(getPickupDateValue(), { force: true, legacy: legacyRoster === true })
         ]);
         if (!firebaseUser || firebaseUser.uid !== uid || studentDataSessionVersion !== version) return;
         renderPickupList();
@@ -35588,6 +35709,9 @@
     function renderPaymentBundlePanelNow() {
       const box = getElement('paymentBundlePanel');
       if (!box) return;
+      const historyOnly = isScopedPaymentReviewVisible() && !!adminPaymentReview.active?.page;
+      box.classList.toggle('hidden', historyOnly);
+      if (historyOnly) return;
       const visibleBundles = getScopedPaymentBundles()
         .sort(function(a, b) { return String(b.createdAtText || '').localeCompare(String(a.createdAtText || '')); });
 
@@ -36756,6 +36880,9 @@
 
       const selectedMonth = monthSelect ? monthSelect.value : (paymentMonths[0] ? paymentMonths[0].month : '');
       const item = getPaymentMonthItem(selectedMonth);
+      const optimized = isQuotaOptimizedLoadingEnabled();
+      getElement('paymentRoundRosterCourseControls')?.classList.toggle('hidden', !optimized);
+      if (optimized) renderRosterCourseOptions('paymentRoundRosterCourse', getBillableCourses());
       if (!selectedMonth || !item) {
         tbody.innerHTML = '<tr><td colspan="4">เลือกเดือนด้านบนแล้วกด “เตรียมรอบชำระเงิน” ก่อนตั้งราคา</td></tr>';
         renderPaymentRecordPreview();
@@ -37390,17 +37517,21 @@
       return getCourseByStudentOrName(studentRecord, courseName || paymentRecord.course || paymentRecord.courseName || studentRecord.course || studentRecord.courseName || '');
     }
 
-    let adminPaymentRoundScope = { cache: new Map(), pending: new Map() };
+    let adminPaymentRoundScope = { cache: new Map(), pending: new Map(), roster: new Map() };
+
+    function getPaymentRoundRosterSelection() {
+      return getElement('paymentRoundRosterCourse')?.value || '';
+    }
 
     function resetAdminPaymentRound() {
-      adminPaymentRoundScope = { cache: new Map(), pending: new Map() };
+      adminPaymentRoundScope = { cache: new Map(), pending: new Map(), roster: new Map() };
       const label = getElement('paymentRoundLoadStatus');
       if (label) label.textContent = '';
     }
 
     function getAdminPaymentRoundData(month) {
       if (!isQuotaOptimizedLoadingEnabled()) return { payments: payments, paymentBundles: paymentBundles };
-      return adminPaymentRoundScope.cache.get(month) || null;
+      return adminPaymentRoundScope.cache.get(JSON.stringify([month, getPaymentRoundRosterSelection()])) || null;
     }
 
     function changePaymentRoundMonth() {
@@ -37427,48 +37558,77 @@
       if (!isStaffTabVisible('admin-payment-round') || !canUseAdminTabOperation('admin-payment-round') ||
           !firebaseReady || !db || !firebaseUser || isCurrentStudentSession() || !month || month === 'ทั้งหมด') return null;
       const state = adminPaymentRoundScope, uid = firebaseUser.uid, session = studentDataSessionVersion;
+      const rosterScope = getPaymentRoundRosterSelection();
+      if (!rosterScope) return null;
+      const key = JSON.stringify([month, rosterScope]);
       const isCurrent = function() {
         return state === adminPaymentRoundScope && firebaseUser?.uid === uid &&
           studentDataSessionVersion === session && canUseAdminTabOperation('admin-payment-round');
       };
       const show = function(message) {
-        if (!isCurrent() || !isStaffTabVisible('admin-payment-round') || getSelectedPaymentRecordMonth() !== month) return;
+        if (!isCurrent() || !isStaffTabVisible('admin-payment-round') || getSelectedPaymentRecordMonth() !== month || getPaymentRoundRosterSelection() !== rosterScope) return;
         const label = getElement('paymentRoundLoadStatus');
         if (label) label.textContent = message;
         if (!forWrite) renderPaymentRecordPreview();
       };
-      const cached = state.cache.get(month);
+      const cached = state.cache.get(key);
       if (!force && cached && Date.now() - cached.loadedAt < 60000) { show(''); return cached; }
       if (firestoreQuotaBlocked) { show(getFirestoreQuotaExceededMessage()); return null; }
       show('กำลังโหลดข้อมูลการเงินของเดือนที่เลือก…');
-      let task = state.pending.get(month);
+      const pendingKey = JSON.stringify([key, !!forWrite]);
+      let task = state.pending.get(pendingKey);
       if (!task) {
         task = Promise.resolve().then(async function() {
           if (!isCurrent()) return null;
-          const entry = await readAdminPaymentReviewMonth(month, isCurrent, { forRound: true });
+          let rosterPromise = state.roster.get(rosterScope);
+          if (!rosterPromise || forWrite) {
+            rosterPromise = loadPaymentRoundRoster(rosterScope, isCurrent, !!forWrite);
+            state.roster.set(rosterScope, rosterPromise);
+            rosterPromise.catch(function() {
+              if (state.roster.get(rosterScope) === rosterPromise) state.roster.delete(rosterScope);
+            });
+          }
+          const [entry, roster] = await Promise.all([
+            readAdminPaymentReviewMonth(month, isCurrent, { forRound: true, courseId: rosterScope === 'all' ? '' : rosterScope }), rosterPromise
+          ]);
           if (!entry || !isCurrent()) return null;
           if (firestoreQuotaBlocked) throw new Error(getFirestoreQuotaExceededMessage());
-          state.cache.delete(month);
-          state.cache.set(month, entry);
+          Object.assign(entry, roster, { rosterScope: rosterScope });
+          state.cache.delete(key);
+          state.cache.set(key, entry);
           if (state.cache.size > 5) {
-            const selectedMonth = getSelectedPaymentRecordMonth();
-            state.cache.delete(Array.from(state.cache.keys()).find(function(key) { return key !== selectedMonth; }));
+            state.cache.delete(state.cache.keys().next().value);
           }
           return entry;
         }).catch(function(error) {
           if (isCurrent()) {
             markFirestoreQuotaExceeded(error);
-            state.cache.delete(month);
+            state.cache.delete(key);
             console.warn('payment round month load failed:', error);
           }
           return null;
-        }).finally(function() { state.pending.delete(month); });
-        state.pending.set(month, task);
+        }).finally(function() { state.pending.delete(pendingKey); });
+        state.pending.set(pendingKey, task);
       }
       const data = await task;
       if (!isCurrent()) return null;
       show(data ? '' : 'โหลดข้อมูลการเงินไม่สำเร็จ กรุณากดโหลดข้อมูลเดือนนี้ใหม่');
       return data;
+    }
+
+    async function loadPaymentRoundRoster(scope, isCurrent, force) {
+      if (scope === 'all') {
+        await ensureStaffCollections(['students', 'courseEnrollments'], { force: force, unboundedCollections: ['students', 'courseEnrollments'] });
+        return { rosterStudents: students.slice(), rosterEnrollments: courseEnrollments.slice() };
+      }
+      const course = getBillableCourses().find(function(item) { return String(item.id || item.firebaseDocId) === scope; });
+      if (!course) throw new Error('ไม่พบคอร์สในรอบชำระ');
+      const roster = await readScopedCourseRoster([course], isCurrent, true);
+      if (isCurrent()) {
+        mergeStudentEntityRecords(roster.students);
+        rebuildStudentLookupMap();
+      }
+      return { rosterStudents: roster.students, rosterEnrollments: roster.enrollments, rosterCourseId: scope };
     }
 
     async function getAdminPaymentRoundDataForWrite(month) {
@@ -37477,7 +37637,8 @@
         throw new Error('กรุณาเลือกเดือนและโหลดข้อมูลการเงินให้สำเร็จก่อนทำรายการ');
       }
       const entry = await loadAdminPaymentRound(month, true, true);
-      if (!entry || !isStaffTabVisible('admin-payment-round') || getSelectedPaymentRecordMonth() !== month) {
+      if (!entry || !isStaffTabVisible('admin-payment-round') || getSelectedPaymentRecordMonth() !== month ||
+          (isQuotaOptimizedLoadingEnabled() && entry.rosterScope !== getPaymentRoundRosterSelection())) {
         throw new Error('กรุณาเลือกเดือนและโหลดข้อมูลการเงินให้สำเร็จก่อนทำรายการ');
       }
       return entry;
@@ -37531,17 +37692,27 @@
     async function readAdminPaymentReviewMonth(month, isCurrent, options) {
       const forRound = options?.forRound === true;
       const all = month === 'ทั้งหมด';
-      const months = db.collection('paymentMonths');
       const bundleCollection = db.collection('paymentBundles');
-      const [records, rounds] = await Promise.all([
-        readTuitionNoticePayments(month, forRound ? getPaymentRoundRecordMonth : undefined),
-        forRound ? Promise.resolve([]) : readReceiptQueryRows([all ? months : months.where('month', '==', month)], isCurrent)
-      ]);
+      let page = null;
+      let records, rounds;
+      if (all) {
+        let query = db.collection('payments').orderBy(firebase.firestore.FieldPath.documentId());
+        if (options?.cursor) query = query.startAfter(options.cursor);
+        const snapshot = await query.limit(40).get({ source: 'server' });
+        records = firebaseSnapshotItems(snapshot);
+        page = { cursor: snapshot.docs[snapshot.docs.length - 1] || null, hasMore: snapshot.docs.length === 40 };
+        rounds = [];
+      } else {
+        [records, rounds] = await Promise.all([
+          readTuitionNoticePayments(month, forRound ? getPaymentRoundRecordMonth : undefined, options?.courseId),
+          forRound ? Promise.resolve([]) : readReceiptQueryRows([db.collection('paymentMonths').where('month', '==', month)], isCurrent)
+        ]);
+      }
       if (!isCurrent()) return null;
       const [linkedReceipts, linkedBundles, byMonthBundles] = await Promise.all([
-        all ? readReceiptQueryRows([db.collection('receipts')], isCurrent) : readTuitionNoticeReceipts(records, isCurrent, forRound ? getPaymentRoundRecordMonth : undefined),
-        all ? Promise.resolve([]) : readTuitionNoticeBundles(records, isCurrent),
-        readReceiptQueryRows([all ? bundleCollection : bundleCollection.where('months', 'array-contains', month)], isCurrent),
+        readTuitionNoticeReceipts(records, isCurrent, forRound ? getPaymentRoundRecordMonth : undefined, !all),
+        readTuitionNoticeBundles(records, isCurrent),
+        all ? Promise.resolve([]) : readReceiptQueryRows([bundleCollection.where('months', 'array-contains', month)], isCurrent),
         forRound ? Promise.resolve() : loadStudentDisplayRecords(records)
       ]);
       if (!isCurrent()) return null;
@@ -37549,10 +37720,10 @@
       for (const bundle of linkedBundles.concat(byMonthBundles)) bundles.set(String(bundle.firebaseDocId || bundle.id), bundle);
       applyPaymentRepairsSync(records, linkedReceipts, forRound ? getPaymentRoundRecordMonth : undefined);
       return { payments: records, relatedPayments: [], paymentMonths: rounds, receipts: linkedReceipts,
-        paymentBundles: Array.from(bundles.values()), loadedAt: Date.now() };
+        paymentBundles: Array.from(bundles.values()), loadedAt: Date.now(), page: page };
     }
 
-    async function loadAdminPaymentReview(force) {
+    async function loadAdminPaymentReview(force, more) {
       if (!isScopedPaymentReviewVisible() || !canUseAdminTabOperation('admin-payment') || !firebaseReady || !db || !firebaseUser || isCurrentStudentSession()) return;
       const state = adminPaymentReview, uid = firebaseUser.uid, version = studentDataSessionVersion;
       const month = getScopedPaymentReviewMonth();
@@ -37569,32 +37740,44 @@
       };
       if (!month || month === 'pick-history') { show(null, 'เลือกเดือนเพื่อโหลดรายการชำระ'); return; }
       const existing = state.pending.get(month);
-      if (existing) { show(null, 'กำลังโหลดรายการชำระ…'); return existing; }
+      if (existing) { show(state.cache.get(month) || null, 'กำลังโหลดรายการชำระ…'); return existing; }
       const cached = state.cache.get(month);
-      if (!force && cached && Date.now() - cached.loadedAt < 60000) { show(cached, ''); return; }
-      if (firestoreQuotaBlocked) { show(null, getFirestoreQuotaExceededMessage()); return; }
-      state.cache.delete(month);
-      show(null, 'กำลังโหลดรายการชำระ…');
+      if (more && (month !== 'ทั้งหมด' || !cached?.page?.hasMore)) return;
+      if (!force && !more && cached && Date.now() - cached.loadedAt < 60000) {
+        show(cached, cached.page ? (cached.page.hasMore ? 'แสดงเฉพาะรายการที่โหลดแล้ว กดโหลดเพิ่มหรือเปิดเดือนเพื่อจัดการ' : 'เปิดเดือนของรายการเพื่อจัดการ') : '');
+        return;
+      }
+      if (firestoreQuotaBlocked) { show(cached || null, getFirestoreQuotaExceededMessage()); return; }
+      if (!more) state.cache.delete(month);
+      show(more ? cached : null, 'กำลังโหลดรายการชำระ…');
       const task = Promise.resolve().then(async function() {
         if (!isCurrent()) return;
-        const data = await readAdminPaymentReviewMonth(month, isCurrent);
+        const data = await readAdminPaymentReviewMonth(month, isCurrent, more ? { cursor: cached.page.cursor } : undefined);
         if (!data || !isCurrent()) return;
         if (firestoreQuotaBlocked) throw new Error(getFirestoreQuotaExceededMessage());
         if (month === 'ทั้งหมด') data.payments.forEach(function(payment) {
           const label = getTuitionNoticeMonth(payment);
           if (label && label !== '-') state.months.add(label);
         });
+        if (more) {
+          ['payments', 'receipts', 'paymentBundles'].forEach(function(field) {
+            const merged = new Map(cached[field].concat(data[field]).map(function(record) {
+              return [String(record.firebaseDocId || record.id), record];
+            }));
+            data[field] = Array.from(merged.values());
+          });
+        }
         state.cache.set(month, data);
         if (state.cache.size > 5) {
           const current = getScopedPaymentReviewMonth();
           state.cache.delete(Array.from(state.cache.keys()).find(function(key) { return key !== current; }));
         }
         if (getScopedPaymentReviewMonth() === month && isScopedPaymentReviewVisible()) renderScopedPaymentMonths();
-        show(data, '');
+        show(data, data.page ? (data.page.hasMore ? 'แสดงเฉพาะรายการที่โหลดแล้ว กดโหลดเพิ่มหรือเปิดเดือนเพื่อจัดการ' : 'เปิดเดือนของรายการเพื่อจัดการ') : '');
       }).catch(function(error) {
         if (!isCurrent()) return;
         markFirestoreQuotaExceeded(error);
-        show(null, 'โหลดรายการชำระไม่สำเร็จ กรุณากดรีเฟรชข้อมูล');
+        show(more ? cached : null, 'โหลดรายการชำระไม่สำเร็จ กรุณาลองใหม่');
       }).finally(function() { state.pending.delete(month); });
       state.pending.set(month, task);
       return task;
@@ -37611,7 +37794,7 @@
       return {
         entry: entry,
         isCurrent: function() {
-          return !!entry && state === adminPaymentReview && state.active === entry && firebaseUser?.uid === uid &&
+          return !!entry && !entry.page && state === adminPaymentReview && state.active === entry && firebaseUser?.uid === uid &&
             studentDataSessionVersion === version && isScopedPaymentReviewVisible() && hasPermission('admin.finance');
         }
       };
@@ -37899,11 +38082,13 @@
       return s === 'อนุมัติแล้ว' || s === 'Active' || s === 'สมัครแล้ว';
     }
 
-    function getMonthlyPaymentTargetStudents() {
+    function getMonthlyPaymentTargetStudents(entry) {
       const targets = [];
-      students.forEach(function(student) {
+      const roster = entry?.rosterStudents || students;
+      roster.forEach(function(student) {
         if ((student.learningStatus || student.status || 'เรียนอยู่') !== 'เรียนอยู่') return;
-        getStudentCourseEnrollments(student, { currentOnly: true }).forEach(function(enrollment) {
+        getStudentCourseEnrollments(student, { currentOnly: true, records: entry?.rosterEnrollments }).forEach(function(enrollment) {
+          if (entry?.rosterCourseId && String(enrollment.courseId) !== entry.rosterCourseId) return;
           if (!isCourseEnrollmentBillable(enrollment)) return;
           const course = getCourseForEnrollment(enrollment);
           targets.push(Object.assign({}, student, {
@@ -37954,11 +38139,11 @@
       return getExpectedPaymentAmountForStudent(student, month);
     }
 
-    function getMonthlyPaymentTargetStudentsForMonth(month) {
+    function getMonthlyPaymentTargetStudentsForMonth(month, entry) {
       if (!month) return [];
       const pmItem = getPaymentMonthItem(month);
       const skipped = pmItem && pmItem.skippedStudents ? pmItem.skippedStudents : {};
-      return getMonthlyPaymentTargetStudents().filter(function(s) {
+      return getMonthlyPaymentTargetStudents(entry).filter(function(s) {
         if (getStudentIdentityKeys(s).some(function(key) { return !!skipped[key]; })) return false;
         if (!s.billingStartMonth) return true;
         return compareThaiMonthYear(s.billingStartMonth, month) <= 0;
@@ -37988,7 +38173,7 @@
       const selectedSet = Array.isArray(selectedStudentIds) && selectedStudentIds.length
         ? new Set(selectedStudentIds.map(function(id) { return String(id); }))
         : null;
-      const targetStudents = getMonthlyPaymentTargetStudentsForMonth(month).filter(function(student) {
+      const targetStudents = getMonthlyPaymentTargetStudentsForMonth(month, entry).filter(function(student) {
         return !selectedSet || getStudentIdentityKeys(student).some(function(key) { return selectedSet.has(String(key)); });
       });
       let created = 0;
@@ -38324,7 +38509,8 @@
       const entry = getAdminPaymentRoundData(month);
       if (!entry) {
         summaryBox.innerHTML = '';
-        tbody.innerHTML = '<tr><td colspan="8">รอโหลดข้อมูลการเงินของเดือน ' + escapeHtml(month) + '</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8">' + (getPaymentRoundRosterSelection()
+          ? 'รอโหลดข้อมูลการเงินของเดือน ' + escapeHtml(month) : 'เลือกคอร์สเพื่อดูและสร้างยอด') + '</td></tr>';
         const excludedContainer = getElement('paymentRecordExcludedSection');
         if (excludedContainer) excludedContainer.innerHTML = '';
         updatePaymentPreviewSelectionSummary();
@@ -38332,7 +38518,7 @@
         return;
       }
 
-      const allEligibleStudents = getMonthlyPaymentTargetStudents();
+      const allEligibleStudents = getMonthlyPaymentTargetStudents(entry);
       const pmItem = getPaymentMonthItem(month);
       const skipped = pmItem && pmItem.skippedStudents ? pmItem.skippedStudents : {};
       const previewStudents = allEligibleStudents.filter(function(s) {
@@ -39247,6 +39433,9 @@
         if (changed) renderPaymentTable();
       });
       const filtered = getFilteredPaymentsForTable();
+      const historyOnly = isScopedPaymentReviewVisible() && !!adminPaymentReview.active?.page;
+      const actions = getElement('paymentBundleSelectionActions');
+      if (actions) actions.classList.toggle('hidden', historyOnly);
       const ptTotalPages = Math.max(1, Math.ceil(filtered.length / LIST_PAGE_SIZE));
       if (paymentCurrentPage > ptTotalPages) paymentCurrentPage = ptTotalPages;
       const ptStart = (paymentCurrentPage - 1) * LIST_PAGE_SIZE;
@@ -39267,7 +39456,7 @@
         const nameCell = '<strong style="white-space:nowrap;">' + escapeHtml(p.student || p.studentName || (student && student.name) || '-') + '</strong>' +
           (subLine ? '<br><span class="mini-muted">' + subLine + '</span>' : '');
         return '<tr data-payment-id="' + escapeHtml(pid) + '">' +
-          '<td style="text-align:center;"><input type="checkbox" class="paymentBundleRowCheck" value="' + escapeHtml(pid) + '"' + (canPaymentBeBundled(p) ? '' : ' disabled') + ' onchange="updatePaymentBundleSelectionHint()"></td>' +
+          '<td style="text-align:center;"><input type="checkbox" class="paymentBundleRowCheck" value="' + escapeHtml(pid) + '"' + (!historyOnly && canPaymentBeBundled(p) ? '' : ' disabled') + ' onchange="updatePaymentBundleSelectionHint()"></td>' +
           '<td style="text-align:center;">' + (ptStart + index + 1) + '</td>' +
           '<td style="word-break:break-word;white-space:normal;">' + nameCell + bundleText + '</td>' +
           '<td>' + renderPaymentCourseText(p) + '</td>' +
@@ -39275,11 +39464,20 @@
           '<td>' + renderPaymentAmountText(p) + '</td>' +
           '<td>' + slipCell + '</td>' +
           '<td><span class="' + statusClass + '">' + statusText + '</span></td>' +
-          '<td>' + paymentActionButtons(p.status || p.paymentStatus || 'รอชำระเงิน', pid) + '</td>' +
+          '<td>' + (historyOnly ? (getTuitionNoticeMonth(p) ? '<button class="btn btn-dark" type="button" onclick="' +
+            escapeHtml(actionCall('selectHistoricalAdminPaymentMonth', getTuitionNoticeMonth(p))) + '">เปิดเดือนนี้</button>' : '<span class="mini-muted">ไม่ระบุเดือน</span>')
+            : paymentActionButtons(p.status || p.paymentStatus || 'รอชำระเงิน', pid)) + '</td>' +
         '</tr>';
       }).join('') : '<tr><td colspan="9">' + (isScopedPaymentReviewVisible() && !adminPaymentReview.active ? 'รอข้อมูลของเดือนที่เลือก' : 'ยังไม่มีรายการชำระเงินตามเงื่อนไขที่เลือก') + '</td></tr>';
       renderTablePagination('paymentTablePagination', paymentCurrentPage, ptTotalPages, filtered.length, 'changePaymentPage');
-      if (getElement('paymentBundleSelectAll')) getElement('paymentBundleSelectAll').checked = false;
+      const loadMore = getElement('paymentReviewLoadMore');
+      if (loadMore) loadMore.classList.toggle('hidden', !isScopedPaymentReviewVisible() ||
+        getScopedPaymentReviewMonth() !== 'ทั้งหมด' || !adminPaymentReview.active?.page?.hasMore);
+      const selectAll = getElement('paymentBundleSelectAll');
+      if (selectAll) {
+        selectAll.checked = false;
+        selectAll.disabled = historyOnly;
+      }
       updatePaymentBundleSelectionHint();
     }
 
@@ -39291,7 +39489,7 @@
     }
 
     function updatePaymentSummaryNow() {
-      if (isScopedPaymentReviewVisible() && !adminPaymentReview.active) {
+      if (isScopedPaymentReviewVisible() && (!adminPaymentReview.active || adminPaymentReview.active.page)) {
         ['pendingSlipCount', 'pendingBundleSlipCount', 'overdueCount', 'paidThisMonthCount', 'paidAmountThisMonth', 'expectedAmountThisMonth'].forEach(function(id) {
           const el = getElement(id);
           if (el) el.textContent = '—';
@@ -39756,9 +39954,95 @@
       renderTuitionNoticeStudentTable();
     }
 
-    async function readTuitionNoticePayments(month, getMonth = getTuitionNoticeMonth) {
+    function decodeFirestoreRestFields(fields) {
+      const readValue = function(value) {
+        if ('mapValue' in value) return decodeFirestoreRestFields(value.mapValue.fields);
+        if ('arrayValue' in value) return (value.arrayValue.values || []).map(readValue);
+        if ('integerValue' in value) return Number(value.integerValue);
+        if ('doubleValue' in value) return Number(value.doubleValue);
+        if ('timestampValue' in value) return firebase.firestore.Timestamp.fromDate(new Date(value.timestampValue));
+        if ('referenceValue' in value) return db.doc(value.referenceValue.split('/documents/')[1]);
+        if ('bytesValue' in value) return firebase.firestore.Blob.fromBase64String(value.bytesValue);
+        if ('geoPointValue' in value) return new firebase.firestore.GeoPoint(value.geoPointValue.latitude || 0, value.geoPointValue.longitude || 0);
+        return value.stringValue ?? value.booleanValue ?? null;
+      };
+      return Object.fromEntries(Object.entries(fields || {}).map(function(pair) { return [pair[0], readValue(pair[1])]; }));
+    }
+
+    async function readFirestoreAnyField(collectionName, filters, courseId) {
+      const token = await firebaseUser.getIdToken();
+      const project = encodeURIComponent(firebase.app().options.projectId);
+      const alternatives = { compositeFilter: { op: 'OR', filters: filters.map(function(filter) {
+        const encoded = filter.values.map(function(value) {
+          return typeof value === 'number' ? { integerValue: String(value) } : { stringValue: value };
+        });
+        return { fieldFilter: {
+          field: { fieldPath: filter.field }, op: encoded.length === 1 ? 'EQUAL' : 'IN',
+          value: encoded.length === 1 ? encoded[0] : { arrayValue: { values: encoded } }
+        } };
+      }) } };
+      const numeric = Number(courseId);
+      const courseValue = { stringValue: courseId };
+      const numericCourse = Number.isSafeInteger(numeric) && String(numeric) === courseId;
+      const courseFilter = { fieldFilter: {
+        field: { fieldPath: 'courseId' }, op: numericCourse ? 'IN' : 'EQUAL',
+        value: numericCourse ? { arrayValue: { values: [courseValue, { integerValue: courseId }] } } : courseValue
+      } };
+      const where = courseId ? { compositeFilter: { op: 'AND', filters: [courseFilter, alternatives] } } : alternatives;
+      const response = await fetch('https://firestore.googleapis.com/v1/projects/' + project + '/databases/(default)/documents:runQuery', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ structuredQuery: { from: [{ collectionId: collectionName }], where: where } })
+      });
+      const results = await response.json();
+      if (!response.ok || !Array.isArray(results)) {
+        const details = results.error || {};
+        const error = new Error(details.message || 'โหลดข้อมูล Firestore ไม่สำเร็จ');
+        error.code = String(details.status || '').toLowerCase().replace(/_/g, '-');
+        throw error;
+      }
+      return results.filter(function(result) { return result.document; }).map(function(result) {
+        const id = result.document.name.split('/').pop();
+        if (typeof rememberFirebaseDocument === 'function') rememberFirebaseDocument(collectionName, id);
+        return Object.assign(decodeFirestoreRestFields(result.document.fields), { firebaseDocId: id });
+      }).filter(function(row) { return row.deleted !== true; });
+    }
+
+    async function readFirestoreFieldMatches(collectionName, filters, isCurrent) {
+      const terms = filters.flatMap(function(filter) {
+        return filter.values.map(function(value) { return { field: filter.field, value: value }; });
+      });
+      const records = new Map();
+      for (let offset = 0; offset < terms.length; offset += 30) {
+        if (!isCurrent()) return [];
+        const fields = new Map();
+        terms.slice(offset, offset + 30).forEach(function(term) {
+          if (!fields.has(term.field)) fields.set(term.field, []);
+          fields.get(term.field).push(term.value);
+        });
+        const rows = await readFirestoreAnyField(collectionName,
+          Array.from(fields, function(pair) { return { field: pair[0], values: pair[1] }; }));
+        rows.forEach(function(row) { records.set(row.firebaseDocId, row); });
+      }
+      return isCurrent() ? Array.from(records.values()) : [];
+    }
+
+    async function readTuitionNoticePayments(month, getMonth = getTuitionNoticeMonth, courseId) {
       const collection = db.collection('payments');
       const fields = ['month', 'paymentMonth', 'billingMonth'];
+      if (month !== 'ทั้งหมด' && typeof firebaseUser !== 'undefined' && typeof firebaseUser?.getIdToken === 'function') {
+        const alternatives = fields.map(function(field) { return { field: field, values: [month] }; });
+        let records;
+        try {
+          records = await readFirestoreAnyField('payments', alternatives, courseId);
+        } catch (error) {
+          if (!courseId || error.code !== 'failed-precondition') throw error;
+          records = await readFirestoreAnyField('payments', alternatives);
+        }
+        return records.filter(function(payment) {
+          return getMonth(payment) === month && (!courseId || String(payment.courseId || '') === courseId);
+        });
+      }
       const snapshots = month === 'ทั้งหมด' ? [await collection.get({ source: 'server' })] : await Promise.all(fields.map(function(field) {
         return collection.where(field, '==', month).get({ source: 'server' });
       }));
@@ -39766,7 +40050,7 @@
       snapshots.forEach(function(snapshot) {
         snapshot.docs.forEach(function(doc) {
           const payment = Object.assign({}, doc.data(), { firebaseDocId: doc.id });
-          if (payment.deleted !== true && (month === 'ทั้งหมด' || getMonth(payment) === month)) {
+          if (payment.deleted !== true && (!courseId || String(payment.courseId || '') === courseId) && (month === 'ทั้งหมด' || getMonth(payment) === month)) {
             records.set(doc.id, payment);
           }
         });
@@ -39774,7 +40058,7 @@
       return Array.from(records.values());
     }
 
-    async function readTuitionNoticeReceipts(records, isCurrent, getMonth = getTuitionNoticeMonth) {
+    async function readTuitionNoticeReceipts(records, isCurrent, getMonth = getTuitionNoticeMonth, includeMonths = true) {
       if (!records.length) return [];
       const collection = db.collection('receipts');
       const ids = new Set();
@@ -39787,7 +40071,22 @@
           if (Number.isSafeInteger(numeric) && String(numeric) === String(value)) ids.add(numeric);
         }
         const month = getMonth(payment) || String(payment.studentSelectedMonth || '');
-        if (month) months.add(month);
+        if (includeMonths && month) months.add(month);
+      }
+      if (typeof firebaseUser !== 'undefined' && typeof firebaseUser?.getIdToken === 'function') {
+        const rows = await readFirestoreFieldMatches('receipts', [
+          { field: 'month', values: Array.from(months) },
+          { field: 'paymentId', values: Array.from(ids) }
+        ], isCurrent);
+        if (!isCurrent()) return [];
+        const receipts = new Map(rows.map(function(receipt) { return [receipt.firebaseDocId, receipt]; }));
+        const directIds = Array.from(new Set(records.map(function(payment) { return String(payment.receiptId || ''); })
+          .filter(function(id) { return id && !id.includes('/') && !receipts.has(id); })));
+        if (directIds.length) {
+          const direct = await readReceiptQueryRows(buildReceiptInQueries(collection, firebase.firestore.FieldPath.documentId(), directIds), isCurrent);
+          direct.forEach(function(receipt) { receipts.set(receipt.firebaseDocId, receipt); });
+        }
+        return isCurrent() ? Array.from(receipts.values()) : [];
       }
       const queries = [];
       for (const [field, entries] of [['paymentId', ids], ['month', months]]) {
@@ -50463,6 +50762,10 @@
 
     async function exportPaymentsCsv() {
       if (isScopedPaymentReviewVisible() && !adminPaymentReview.active) { alert('กรุณาเลือกเดือนและโหลดรายการชำระก่อนส่งออก'); return; }
+      if (isScopedPaymentReviewVisible() && adminPaymentReview.active?.page?.hasMore) {
+        alert('เลือกเดือนเพื่อส่งออก หรือโหลดรายการย้อนหลังให้ครบก่อนส่งออกทุกเดือน');
+        return;
+      }
       await loadStudentDisplayRecords(getFilteredPaymentsForTable());
       const rows = [['นักเรียน','ชื่อเล่น','คอร์ส','เดือนที่ชำระ','ยอดเงิน','สถานะ','หมายเหตุ Admin','แจ้งเมื่อ']];
       getFilteredPaymentsForTable().forEach(function(p) {

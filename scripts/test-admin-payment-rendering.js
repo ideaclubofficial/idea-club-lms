@@ -1424,7 +1424,8 @@ test('payment round shares pending month reads, reuses cached months and reloads
     payments:globals, isQuotaOptimizedLoadingEnabled:()=>true, isStaffTabVisible:()=>true,
     canUseAdminTabOperation:()=>true, requireStaffTabData:()=>true, firebaseReady:true, db:{},
     firebaseUser:{uid:'finance'}, studentDataSessionVersion:1, isCurrentStudentSession:()=>false,
-    getSelectedPaymentRecordMonth:()=>month, getElement:()=>label, firestoreQuotaBlocked:false,
+    getSelectedPaymentRecordMonth:()=>month, getPaymentRoundRosterSelection:()=> 'course-a',
+    loadPaymentRoundRoster:async()=>({rosterStudents:[],rosterEnrollments:[]}), getElement:()=>label, firestoreQuotaBlocked:false,
     readAdminPaymentReviewMonth:(selected, isCurrent, options)=>{
       assert.equal(options.forRound,true);
       return new Promise((resolve,reject)=>reads.push({selected,resolve,reject}));
@@ -1628,4 +1629,70 @@ test('opening the finance summary waits for period selection and yearly results 
   for(const read of reads.slice(0,2)) read.resolve(true);
   await first;
   assert.deepEqual(rendered.filter(Boolean),[2569]);
+});
+
+test('all-month payment review requests one cursor page and enriches only those payments', async () => {
+  const cursor = { id: 'previous' };
+  const last = { id: 'p40' };
+  const seen = [];
+  const snapshot = { docs: Array.from({ length: 39 }, (_, index) => ({ id: 'p' + index })).concat(last) };
+  const query = {
+    orderBy(field) { assert.equal(field, 'docId'); return this; },
+    startAfter(value) { assert.equal(value, cursor); return this; },
+    limit(value) { assert.equal(value, 40); return this; },
+    async get(options) { assert.equal(options.source, 'server'); return snapshot; }
+  };
+  const c = vm.createContext({
+    db: { collection(name) { seen.push(name); return query; } },
+    firebase: { firestore: { FieldPath: { documentId: () => 'docId' } } },
+    firebaseSnapshotItems: data => data.docs,
+    async readTuitionNoticeReceipts(rows, isCurrent, getMonth, includeMonths) {
+      assert.equal(rows.length, 40);
+      assert.equal(includeMonths, false);
+      return [];
+    },
+    async readTuitionNoticeBundles(rows) { assert.equal(rows.length, 40); return []; },
+    async loadStudentDisplayRecords(rows) { assert.equal(rows.length, 40); },
+    applyPaymentRepairsSync() {}
+  });
+  vm.runInContext(source('readAdminPaymentReviewMonth'), c);
+  const result = await c.readAdminPaymentReviewMonth('ทั้งหมด', () => true, { cursor });
+  assert.equal(result.page.cursor, last);
+  assert.equal(result.page.hasMore, true);
+  assert.deepEqual(seen, ['paymentBundles', 'payments']);
+});
+
+test('month billing queries combine legacy fields in Firestore and honor the selected course', async () => {
+  const month = 'ธันวาคม 2569';
+  let calls = 0;
+  const c = vm.createContext({
+    db: { collection() { return {}; } },
+    firebaseUser: { getIdToken: async () => 'test-token' },
+    firebase: { app: () => ({ options: { projectId: 'test-project' } }) },
+    getTuitionNoticeMonth: row => row.month || row.paymentMonth || row.billingMonth,
+    async fetch(url, options) {
+      calls++;
+      assert.match(url, /test-project.*:runQuery/);
+      assert.equal(options.headers.Authorization, 'Bearer test-token');
+      const query = JSON.parse(options.body).structuredQuery;
+      assert.equal(query.where.compositeFilter.op, 'AND');
+      const [course, aliases] = query.where.compositeFilter.filters;
+      assert.equal(course.fieldFilter.value.stringValue, 'c1');
+      assert.equal(aliases.compositeFilter.op, 'OR');
+      assert.deepEqual(aliases.compositeFilter.filters.map(filter => filter.fieldFilter.field.fieldPath),
+        ['month', 'paymentMonth', 'billingMonth']);
+      const doc = (id, fields) => ({ document: { name: 'payments/' + id, fields } });
+      return { ok: true, json: async () => [
+        doc('legacy', { billingMonth: { stringValue: month }, courseId: { stringValue: 'c1' }, amount: { integerValue: '1440' } }),
+        doc('stale-alias', { month: { stringValue: 'พฤศจิกายน 2569' }, billingMonth: { stringValue: month }, courseId: { stringValue: 'c1' } }),
+        doc('deleted', { billingMonth: { stringValue: month }, courseId: { stringValue: 'c1' }, deleted: { booleanValue: true } })
+      ] };
+    }
+  });
+  for (const name of ['decodeFirestoreRestFields', 'readFirestoreAnyField', 'readTuitionNoticePayments']) vm.runInContext(source(name), c);
+  const rows = await c.readTuitionNoticePayments(month, undefined, 'c1');
+  assert.equal(calls, 1);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].firebaseDocId, 'legacy');
+  assert.equal(rows[0].amount, 1440);
 });

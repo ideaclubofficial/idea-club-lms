@@ -170,7 +170,7 @@ test('staff export refuses to download when a later collection read fails',async
  assert.match(message,/ข้อมูลสำรองไม่ครบ.*courseEnrollments/);
 });
 
-test('teacher student list includes primary pupils beyond the first 50 and legacy records',async()=>{
+test('teacher opens the course catalog without rereading students; explicit full roster still includes legacy students',async()=>{
  const h=setup();h.c.isQuotaOptimizedLoadingEnabled=()=>true;
  const rows={
   students:Array.from({length:50},(_,i)=>({id:'secondary-'+i,memberId:String(i).padStart(3,'0'),grade:'ม.1'})).concat([
@@ -190,6 +190,8 @@ test('teacher student list includes primary pupils beyond the first 50 and legac
  await h.c.ensureStaffCollections(['students','courses']);
  assert.equal(h.c.students.length,50);
  await h.c.requestStaffTabData('teacher-students');
+ assert.equal(h.reads.filter(name=>name==='students').length,1);
+ await h.c.ensureStaffCollections(['students'],{unboundedCollections:['students']});
  assert.ok(h.c.students.some(s=>s.id==='primary'));
  assert.ok(h.c.students.some(s=>s.id==='legacy-primary'));
  assert.ok(h.c.courses.some(c=>c.id==='primary-course'));
@@ -199,7 +201,7 @@ test('teacher student list includes primary pupils beyond the first 50 and legac
 });
 
 
-test('teacher roster upgrades a concurrent capped load before it becomes ready',async()=>{
+test('an explicit full roster upgrades a concurrent capped load',async()=>{
  const h=setup(),gate=deferred(),started=deferred(),calls=[];
  h.c.isQuotaOptimizedLoadingEnabled=()=>true;
  h.c.getFirebaseCollection=async(name,deleted,status,options)=>{
@@ -208,7 +210,7 @@ test('teacher roster upgrades a concurrent capped load before it becomes ready',
   return [{id:options&&options.unbounded?'complete':'page'}];
  };
  const page=h.c.ensureStaffCollections(['students']);await started.promise;
- const roster=h.c.requestStaffTabData('teacher-students');
+ const roster=h.c.ensureStaffCollections(['students'],{unboundedCollections:['students']});
  gate.resolve([{id:'first-page'}]);await Promise.all([page,roster]);
  assert.equal(h.c.students[0].id,'complete');
  assert.deepEqual(calls.filter(c=>c.name==='students').map(c=>c.unbounded),[false,true]);
@@ -222,29 +224,18 @@ test('cached first page cannot bypass teacher roster loading through tab readine
  assert.equal(h.c.requireStaffTabData('teacher-students'),true);
 });
 
-test('payment round loads the complete billing roster after visiting a capped student screen',async()=>{
+test('opening payment rounds loads prices and the complete course catalog without a billing roster',async()=>{
  const h=setup();
  h.c.isQuotaOptimizedLoadingEnabled=()=>true;
- const roster=['students','courseEnrollments','courses'];
  const reads=[];
  h.c.getFirebaseCollection=async(name,deleted,status,options)=>{
   reads.push({name,unbounded:!!options?.unbounded});
-  return roster.includes(name)?[{id:options?.unbounded?'outside-first-page':'first-page'}]:[];
+  return [{id:name}];
  };
- await h.c.ensureStaffCollections(['students','courses']);
- const roundCollections=h.c.getStaffTabCollections('admin-payment-round');
- assert.ok(roster.every(name=>roundCollections.includes(name)));
- assert.ok(['payments','receipts','paymentBundles'].every(name=>!roundCollections.includes(name)));
- await h.c.ensureStaffCollections(roundCollections);
- assert.equal(h.c.requireStaffTabData('admin-payment-round'),false);
- assert.equal(await h.c.requestStaffTabData('admin-payment-round'),true);
- for(const name of roster){
-  assert.equal(h.c[name][0].id,'outside-first-page');
-  assert.deepEqual(reads.filter(read=>read.name===name).map(read=>read.unbounded),[false,true]);
- }
- const count=reads.length;
  await h.c.requestStaffTabData('admin-payment-round');
- assert.equal(reads.length,count);
+ assert.ok(reads.some(read=>read.name==='courses'&&read.unbounded));
+ assert.ok(reads.some(read=>read.name==='paymentMonths'));
+ assert.ok(!reads.some(read=>['students','courseEnrollments','payments','receipts','paymentBundles'].includes(read.name)));
 });
 
 test('teacher roster loads saved profession, EXP, coins and reward history before rendering',async()=>{
@@ -629,4 +620,26 @@ test('course history check finds embedded legacy history without depending on th
  assert.equal(checked.hasHistory,true);
  assert.deepEqual(h.reads,['courseEnrollments','students']);
  assert.equal(h.c.students.length,0);
+});
+
+test('course roster queries preserve legacy course names and resolve current enrollment links without a full student scan', async () => {
+ const queries=[];
+ const direct={id:'direct',courseId:'c1'};
+ const linked={id:'linked',memberId:'legacy-member'};
+ const enrollment={id:'enr',courseId:'c1',memberId:'legacy-member'};
+ const c=vm.createContext({
+  db:{collection:name=>({where(field,op,values){const query={name,field,op,values};queries.push(query);return query;}})},
+  readReceiptQueryRows:async (requests,isCurrent)=>!isCurrent()?[]:
+    requests.some(query=>query.name==='courseEnrollments')?[enrollment]:[direct],
+  isCourseEnrollmentCurrent:()=>true,
+  enrollmentBelongsToStudent:(item,student)=>item.memberId===student.memberId,
+  students:[direct,linked],getStudentEntityKey:student=>student.id,
+  async loadStudentDisplayRecords(rows){assert.equal(rows[0],enrollment);}
+ });
+ for(const name of ['readScopedCourseRoster','buildReceiptInQueries'])vm.runInContext(source(name),c);
+ const course={id:'c1',name:'Legacy Name'};
+ const result=await c.readScopedCourseRoster([course],()=>true,true);
+ assert.deepEqual(Array.from(result.students,row=>row.id),['direct','linked']);
+ assert.ok(queries.some(query=>query.field==='course'&&query.values.includes('Legacy Name')));
+ assert.ok(queries.every(query=>query.op==='in'&&query.values.length===1 || query.field==='course'&&query.values.length===2));
 });
