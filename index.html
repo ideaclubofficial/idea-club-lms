@@ -4333,6 +4333,33 @@
     .student-pending-banner.overdue h4 { color: #c2410c; }
     .student-pending-banner.overdue p { color: #ea580c; }
 
+    .firestore-quota-notice {
+      border: 1px solid #f5ce91;
+      border-radius: 10px;
+      padding: 6px 10px;
+      background: #fffbeb;
+      color: #78350f;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .firestore-quota-notice-floating {
+      position: fixed;
+      z-index: 99999;
+      top: max(8px, env(safe-area-inset-top));
+      left: 50%;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: calc(100vw - 24px);
+      box-sizing: border-box;
+      box-shadow: 0 2px 8px rgba(120, 53, 15, 0.12);
+      pointer-events: none;
+    }
+
+    .firestore-quota-notice-inline {
+      margin-bottom: 8px;
+    }
+
     .dashboard-session-panel {
       margin: 16px 0;
       border: 1px solid #bfdbfe;
@@ -6758,7 +6785,7 @@
                 <h3>สมัครคอร์สให้นักเรียน</h3>
                 <p style="margin-bottom:14px;color:#6b7280;">ระบบจะแสดงเฉพาะคอร์สเปิดรับสมัครที่ตรงชั้นและศูนย์ และจะไม่สร้าง enrollment ทับประวัติเดิม</p>
                 <div class="notice" style="margin-bottom:14px;">ลงคอร์สผิด: กดปุ่ม <strong>ยกเลิกคอร์ส</strong> สีแดงข้างคอร์สเดิมของนักเรียน ระบบจะตรวจและยกเลิกยอดเดือนที่สมัครพร้อมกัน</div>
-                <div id="adminEnrollmentQuotaNotice" class="notice hidden" style="margin-bottom:14px;color:#b45309;border-color:#f59e0b;background:#fffbeb;"></div>
+                <div id="adminEnrollmentQuotaNotice" class="firestore-quota-notice firestore-quota-notice-inline hidden"></div>
                 <div class="course-enrollment-mode-nav">
                   <button id="adminEnrollModeSingleButton" class="btn btn-blue active" type="button" onclick="switchAdminEnrollmentMode('single')">สมัครรายคน</button>
                   <button id="adminEnrollModeBulkButton" class="btn btn-dark" type="button" onclick="switchAdminEnrollmentMode('bulk')">สมัครแบบกลุ่ม</button>
@@ -21069,20 +21096,18 @@
       if (!notice && document.body) {
         notice = document.createElement('div');
         notice.id = 'firestoreQuotaGlobalNotice';
+        notice.className = 'firestore-quota-notice firestore-quota-notice-floating';
         notice.setAttribute('role', 'alert');
-        notice.style.cssText = 'position:fixed;z-index:99999;left:12px;right:12px;top:12px;padding:14px 18px;border-radius:12px;background:#fff7ed;border:2px solid #f59e0b;color:#92400e;box-shadow:0 8px 28px rgba(0,0,0,.18);font-weight:700;';
         document.body.appendChild(notice);
+        notice.innerHTML = '<strong>โควตา Firestore เต็ม</strong> · โหลดและบันทึกไม่ได้ชั่วคราว';
       }
-      if (notice) notice.textContent = 'Firestore ใช้งานเกินโควตา ระบบหยุดการโหลดและบันทึกซ้ำในหน้านี้ ข้อมูลที่ทำรายการไม่สำเร็จจะไม่ถูกบันทึก กรุณารอให้โควตาพร้อมหรือเปิด Billing แล้วรีโหลดหน้า';
     }
 
     function renderAdminEnrollmentQuotaNotice() {
       const notice = getElement('adminEnrollmentQuotaNotice');
       if (!notice) return;
       notice.classList.toggle('hidden', !firestoreQuotaBlocked);
-      notice.innerHTML = firestoreQuotaBlocked
-        ? '<strong>ไม่สามารถบันทึกได้ชั่วคราว:</strong> ' + escapeHtml(getFirestoreQuotaExceededMessage()) + ' หน้านี้หยุดส่งคำขอเพิ่มเพื่อไม่ให้เกิดการลองซ้ำต่อเนื่อง'
-        : '';
+      notice.textContent = firestoreQuotaBlocked ? 'บันทึกคอร์สไม่ได้ชั่วคราว ลองใหม่หลังโควตารีเซ็ตประมาณ 14:00–15:00 น.' : '';
     }
 
     async function createAdminCourseEnrollmentTransaction(student, course, status, source) {
