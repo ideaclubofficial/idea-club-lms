@@ -13,6 +13,25 @@
   <script>tailwind.config = { corePlugins: { preflight: false } };</script>
   <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
   <style>
+    .loading-preview::after, [aria-busy="true"] > .staff-data-load-status::after,
+    [aria-busy="true"] > .student-feature-load-status::after {
+      content:""; display:block; margin:8px 0; height:9px; border-radius:8px; width:min(96%,420px);
+      background:linear-gradient(100deg,#dce6ef 20%,#f6faff 50%,#dce6ef 80%);
+      background-size:200% 100%; animation:loadSweep 1.6s ease-in-out infinite;
+    }
+    @keyframes loadSweep { to { background-position:-200% 0; } }
+    @media(prefers-reduced-motion:reduce) {
+      .loading-preview::after,[aria-busy="true"] > .notice::after { animation:none; }
+    }
+    .read-monitor { margin-top:14px; font-size:14px; }
+    .read-monitor summary { font-weight:700; cursor:pointer; }
+    .read-monitor .table-wrap { max-height:320px; overflow:auto; }
+    .read-monitor table { min-width:460px; font-variant-numeric:tabular-nums; }
+    .read-monitor td:not(:first-child), .read-monitor th:not(:first-child) { text-align:right; }
+    .read-monitor .usage-high { color:#92400e; background:#fff7e7; font-weight:bold; }
+    .read-monitor small { display:block; margin:8px 0; line-height:1.5; }
+    .read-stamp { font-size:13px; color:#475569; margin:6px 0; }
+
     [data-staff-data-state]:not([data-staff-data-state="ready"]) > :not(.staff-data-load-status) { display: none !important; }
     [data-student-home-state]:not([data-student-home-state="ready"]) > :not(.student-home-load-status) { display: none !important; }
     [data-student-feature-state]:not([data-student-feature-state="ready"]) > :not(.student-feature-load-status) { display: none !important; }
@@ -5868,7 +5887,8 @@
               </div>
 
               <div class="teacher-mobile-card">
-                <h3>ประวัติการเช็คชื่อ</h3>
+                <h3>ประวัติเช็คชื่อ · เลือกวันที่เพื่อดูย้อนหลัง</h3>
+                <div id="attendanceMobileUpdatedAt" class="read-stamp"></div>
                 <div id="teacherMobilePickupHistoryList" class="teacher-mobile-list"></div>
               </div>
             </div>
@@ -5940,7 +5960,8 @@
 
               <br />
 
-              <h3>ประวัติการเช็คชื่อย้อนหลัง</h3>
+              <h3>ประวัติเช็คชื่อ · เลือกวันที่ด้านบนเพื่อดูย้อนหลัง</h3>
+              <div id="attendanceUpdatedAt" class="read-stamp"></div>
               <div class="table-wrap">
                 <table>
                   <thead>
@@ -6123,6 +6144,17 @@
                 <a class="btn btn-blue" href="https://console.firebase.google.com/project/ideaclub-webapp/firestore/usage" target="_blank" rel="noopener noreferrer">ดูยอด Reads / Writes</a>
                 <a class="btn btn-dark" href="https://console.cloud.google.com/monitoring/alerting/policies?project=ideaclub-webapp" target="_blank" rel="noopener noreferrer">ดูการแจ้งเตือน</a>
               </div>
+              <details class="read-monitor" id="readMonitor" ontoggle="renderReadMonitor()">
+                <summary>การอ่านแยกตามหน้า · เฉพาะแท็บนี้</summary>
+                <small>นับเอกสารที่ได้รับจากเซิร์ฟเวอร์ในส่วนที่ติดตาม รวมการเปลี่ยนแปลงแบบเรียลไทม์ ตัวเลขนี้อาจต่างจากยอดโควตาจริง ไม่รวมเครื่องอื่นและการนับยอดรวม</small>
+                <div class="read-monitor-summary" role="status"></div>
+                <div class="table-wrap"><table>
+                  <thead><tr><th>หน้า / ข้อมูล</th><th>เอกสาร</th><th>ใช้แคช (ครั้ง)</th><th>โหลดล่าสุด</th></tr></thead>
+                  <tbody class="read-monitor-rows"></tbody>
+                </table></div>
+                <small>แถบสีส้มแสดงส่วนที่ได้รับตั้งแต่ 100 เอกสารขึ้นไปในรอบนี้ · ข้อมูลล้างเมื่อออกจากระบบหรือปิดแท็บ</small>
+                <button type="button" class="btn btn-dark" onclick="resetReadMonitor()">เริ่มนับใหม่</button>
+              </details>
             </div>
             <br />
             <div class="card">
@@ -6365,7 +6397,7 @@
                 </div>
                 <div>
                   <label>ค้นหานักเรียน / เบอร์โทร / Member ID</label>
-                  <input id="studentSearchKeyword" type="text" placeholder="พิมพ์ชื่อ ชื่อเล่น เบอร์ หรือรหัสสมาชิก" oninput="renderAdminStudents()" />
+                  <input id="studentSearchKeyword" type="search" placeholder="ชื่อ เบอร์ หรือรหัสสมาชิก · Enter เพื่อค้นหา" oninput="renderAdminStudents()" onkeydown="handleAdminStudentSearchKey(event)" />
                 </div>
                 <div>
                   <label>กรองตามระดับชั้น</label>
@@ -6420,6 +6452,7 @@
                 <button class="btn btn-green" type="button" onclick="exportStudentAccountsXlsx()">Export บัญชีนักเรียน XLSX</button>
                 <button class="btn btn-dark" type="button" onclick="clearStudentFilters()">ล้างตัวกรอง</button>
                 <button id="adminStudentCourseRosterButton" class="btn btn-dark hidden" type="button" onclick="jumpToAdminTab('admin-courses')">ดูนักเรียนตามคอร์ส</button>
+                <button class="btn btn-dark" type="button" onclick="submitAdminStudentSearch()">ค้นหา</button>
                 <button class="btn btn-dark" type="button" onclick="loadAdminStudentServerPage(0, true)">โหลดรายชื่อใหม่</button>
               </div>
               <p style="color:#6b7280;font-size:0.82em;margin-top:4px;">Export บัญชีนักเรียน: Member ID · ชื่อ · ชื่อเล่น · ระดับชั้น · รหัสผ่านเริ่มต้น · สถานะ</p>
@@ -6451,6 +6484,7 @@
                 <tbody id="adminStudentTableBody"></tbody>
               </table>
             </div>
+            <div class="read-stamp" id="adminStudentFreshness" role="status"></div>
             <div id="adminStudentsPagination" class="test-actions" style="margin-top:10px;"></div>
           </section>
 
@@ -7335,7 +7369,7 @@
                     <div class="tuition-month-picker-panel">
                       <label class="tuition-month-option"><input id="tuitionNoticeAllMonths" type="checkbox" onchange="changeTuitionNoticeMonth(this)" /> <strong>ทุกเดือน</strong></label>
                       <div id="tuitionNoticeMonthChoices" class="tuition-month-picker-options"></div>
-                      <button class="tuition-month-history" type="button" onclick="openTuitionNoticeHistoricalMonth(tuitionNoticeScope.selection.values().next().value)">เลือกเดือนย้อนหลัง…</button>
+                      <button class="tuition-month-history" type="button" onclick="openTuitionNoticeHistoricalMonth()">เลือกเดือนย้อนหลัง…</button>
                     </div>
                   </details>
                 </div>
@@ -10098,7 +10132,8 @@
       options = options || {};
       let query = db.collection(collectionName);
       const cap = COLLECTION_FETCH_LIMITS[collectionName];
-      const useCap = !options.unbounded && cap && (!cap.optimizedOnly || isQuotaOptimizedLoadingEnabled());
+      if (options.attendanceDate) query = query.where('date', '==', options.attendanceDate);
+      const useCap = !options.attendanceDate && !options.unbounded && cap && (!cap.optimizedOnly || isQuotaOptimizedLoadingEnabled());
       if (useCap) {
         if (cap.orderField) query = query.orderBy(cap.orderField, cap.orderDir || 'asc');
         query = query.limit(isQuotaOptimizedLoadingEnabled() ? cap.limit : (cap.legacyLimit || cap.limit));
@@ -10106,6 +10141,8 @@
       let snapshot = null;
       try {
         snapshot = options.source ? await query.get({ source: options.source }) : await query.get();
+        if (typeof trackRead === 'function') trackRead(options.page || collectionName, snapshot);
+        if (options.attendanceDate && snapshot.metadata?.hasPendingWrites) throw new Error('กำลังรอการยืนยันการเช็คชื่อ');
       } catch (error) {
         if (loadStatus) loadStatus.failed = true;
         markFirestoreQuotaExceeded(error);
@@ -10156,7 +10193,8 @@
     async function getFirebaseCollectionQuiet(collectionName, includeDeleted, loadStatus) {
       if (!firebaseReady || !db) return [];
       try {
-        return await getFirebaseCollection(collectionName, includeDeleted, loadStatus);
+        return await getFirebaseCollection(collectionName, includeDeleted, loadStatus,
+          { page: typeof activeReadPage === 'function' ? activeReadPage() : collectionName });
       } catch (error) {
         if (loadStatus) loadStatus.failed = true;
         console.warn('student optional collection skipped:', collectionName, error);
@@ -10356,6 +10394,8 @@
         resolveReady(false);
       };
       specs.forEach(function(spec, index) {
+        let receivedServer = false;
+        const page = options?.page || (typeof activeReadPage === 'function' ? activeReadPage() : null);
         const onError = function(error) {
           if (!group.active || !isCurrent()) return;
           group.failed = true;
@@ -10372,6 +10412,11 @@
                 (options?.requireServer && !settled[index] && snapshot.metadata.fromCache))) {
               skippedPending[index] = true;
               return;
+            }
+            if (page && typeof trackRead === 'function' && !snapshot.metadata?.fromCache) {
+              const changes = receivedServer ? snapshot.docChanges().filter(change => change.type !== 'removed').length : snapshot.docs.length;
+              if (!receivedServer || changes) trackRead(page, changes);
+              receivedServer = true;
             }
             const wasInitialized = group.initialized;
             memberships[index] = new Set(snapshot.docs.map(function(doc) { return doc.id; }));
@@ -10698,14 +10743,17 @@
         const summaryKey = isPaymentSummary ? JSON.stringify(summaryMonths) : '';
         if (existing?.active && !existing.failed && existing.summaryKey === summaryKey) return;
         if (existing) existing.stop();
-        const owned = buildStudentOwnedQuerySpecs(item[0], studentDocIds, authUid, paymentStudentIds);
+        const isGamification = ['studentGamificationProfiles', 'studentGamificationEvents', 'studentPersonalQuests'].includes(item[0]);
+        const owned = buildStudentOwnedQuerySpecs(item[0],
+          isGamification ? getStudentGamificationLinkedIds(authUid) : studentDocIds, authUid, paymentStudentIds);
         const specs = isPaymentSummary ? buildStudentPaymentSummarySpecs(owned, summaryMonths) : owned;
         const target = isPaymentSummary ? [] : item[1];
         if (isPaymentSummary) session.paymentSummaryRows = target;
         const group = createRealtimeCollectionGroup(specs, target, isCurrent, function() {
           if (isPaymentSummary) publishStudentScopedPayments(session);
           scheduleStudentRealtimeRefresh(session);
-        }, { requireServer: item[0] === 'payments' || item[0] === 'paymentBundles' });
+        }, { requireServer: isGamification || item[0] === 'payments' || item[0] === 'paymentBundles',
+          page: isGamification ? 'student.feature.games' : item[0] === 'courseEnrollments' ? 'student.home' : 'student.finance' });
         group.summaryKey = summaryKey;
         if (isPaymentSummary) group.summaryMonths = new Set(summaryMonths);
         session.groups[item[0]] = group;
@@ -11160,6 +11208,7 @@
     let studentExamCatalogRequest = null;
     const studentLearningCourseCache = new Map();
     const studentCourseResources = new Map();
+    let studentScheduleMonth = '';
     const studentFinanceRequests = new Map();
     const STUDENT_LEARNING_TTL_MS = 5 * 60 * 1000;
 
@@ -11283,6 +11332,13 @@
       return true;
     }
 
+    function getStudentGamificationLinkedIds(uid) {
+      const profile = firebaseUserProfile || {};
+      return [uid, profile.linkedStudentId, profile.studentDocId].concat(
+        Array.isArray(profile.linkedStudentIds) ? profile.linkedStudentIds : []
+      );
+    }
+
     async function ensureStudentGamificationData() {
       if (!isCurrentStudentSession()) return true;
       const uid = firebaseUser && firebaseUser.uid;
@@ -11345,9 +11401,13 @@
 
     function readStudentLearningCourses(grade) {
       const cached = studentLearningCourseCache.get(grade);
-      if (cached && Date.now() - cached.startedAt < STUDENT_LEARNING_TTL_MS) return cached.promise;
+      if (cached && Date.now() - cached.startedAt < 10 * 60000) {
+        if (typeof trackRead === 'function') trackRead('student.courses', null);
+        return cached.promise;
+      }
       const entry = { startedAt: Date.now(), promise: null };
       entry.promise = db.collection('courses').where('grade', '==', grade).get({ source: 'server' }).then(function(snapshot) {
+        if (studentLearningCourseCache.get(grade) === entry && typeof trackRead === 'function') trackRead('student.courses', snapshot);
         return snapshot.docs.map(function(doc) { return Object.assign({}, doc.data(), { firebaseDocId: doc.id }); })
           .filter(function(course) { return course.deleted !== true; });
       }).catch(function(error) {
@@ -11402,6 +11462,7 @@
         name === 'onDemand' ? Promise.resolve([]) : readStudentLearningCourses(scope.grade)
       ]);
       if (!isCurrent()) return null;
+      if (typeof trackRead === 'function') trackRead('student.feature.' + name, snapshot);
       const byId = new Map();
       const add = function(doc) {
         const data = doc.data();
@@ -11424,6 +11485,7 @@
           if (!isCurrent()) return null;
           const linked = await collection.where('legacySourceKey', 'in', missing.slice(i, i + 30)).get({ source: 'server' });
           if (!isCurrent()) return null;
+          if (typeof trackRead === 'function') trackRead('student.feature.' + name, linked);
           linked.docs.forEach(add);
         }
       }
@@ -11465,6 +11527,7 @@
       stopStudentOnDemandPlayback();
       studentLearningCourseCache.clear();
       studentCourseResources.clear();
+      studentScheduleMonth = '';
       studentFinanceRequests.clear();
       receipts.length = 0;
       payments.length = 0;
@@ -11507,6 +11570,7 @@
       const view = STUDENT_FEATURE_VIEWS[name];
       if (!view || (view.explicit && activeStudentAssessmentView !== name)) return;
       const status = studentFeatureStates[name] ? studentFeatureStates[name].status : 'idle';
+      const stamp = studentFeatureStates[name]?.loadedAt;
       view.ids.forEach(function(id) {
         const root = getElement(id);
         if (!root) return;
@@ -11522,6 +11586,7 @@
         }
         const text = status === 'error' ? 'โหลดข้อมูลไม่สำเร็จ กรุณาลองใหม่' : status === 'loading' ? 'กำลังโหลดข้อมูล...' : 'ข้อมูลจะโหลดเมื่อเปิดส่วนนี้';
         notice.innerHTML = '<strong>' + view.label + '</strong><p>' + text + '</p>' +
+          (stamp ? '<small>ข้อมูลเดิม ณ ' + new Date(stamp).toLocaleTimeString('th-TH') + ' · รอตรวจสอบก่อนเปิด</small>' : '') +
           (status === 'loading' ? '' : '<button class="btn btn-blue" type="button" onclick="requestStudentFeatureData(\'' + name + '\', true)">' + (status === 'error' ? 'ลองใหม่' : 'โหลดข้อมูล') + '</button>');
       });
     }
@@ -11567,12 +11632,20 @@
       const game = !!STUDENT_FEATURE_VIEWS[name].game;
       const assessmentGrade = String(currentStudent?.grade || getProfileGrade() || '').trim();
       if (previous && previous.promise) return previous.promise;
+      if (learning && typeof firestoreQuotaBlocked !== 'undefined' && firestoreQuotaBlocked && isStudentLearningFeatureReady(name)) {
+        if (typeof trackRead === 'function') trackRead('student.feature.' + name, null);
+        return true;
+      }
       if (!force && previous && previous.status === 'ready' && (!learning ||
-          (isStudentLearningFeatureReady(name) && Date.now() - previous.loadedAt < STUDENT_LEARNING_TTL_MS)) &&
+          (isStudentLearningFeatureReady(name) && Date.now() - previous.loadedAt < 10 * 60000)) &&
           (!assessment || (previous.grade === assessmentGrade && Date.now() - previous.loadedAt < STUDENT_LEARNING_TTL_MS)) &&
-          (!game || Date.now() - previous.loadedAt < STUDENT_LEARNING_TTL_MS)) return true;
-      if (learning) {
-        if (name === 'onDemand') stopStudentOnDemandPlayback();
+          (!game || Date.now() - previous.loadedAt < STUDENT_LEARNING_TTL_MS)) {
+        if (typeof trackRead === 'function') trackRead('student.feature.' + name, null);
+        return true;
+      }
+      const retained = learning && previous?.loadedAt && previous.scope === getStudentLearningScope(name, currentStudent).key;
+      if (name === 'onDemand') stopStudentOnDemandPlayback();
+      if (learning && !retained) {
         STUDENT_FEATURE_VIEWS[name].lists.forEach(function(id) {
           const element = getElement(id);
           if (element) element.innerHTML = '';
@@ -11586,7 +11659,7 @@
           if (el) el.innerHTML = '';
         }
       }
-      const state = { status: 'loading', promise: null };
+      const state = { status: 'loading', promise: null, loadedAt: retained ? previous.loadedAt : 0 };
       const startedAt = Date.now();
       studentFeatureStates[name] = state;
       updateStudentFeatureStatus(name);
@@ -11600,8 +11673,9 @@
           if (!student || studentDataLoadedForUid !== uid) throw new Error('ข้อมูลนักเรียนยังโหลดไม่ครบ กรุณาลองใหม่');
           const loadStatus = { failed: false };
           const read = function(collection) { return getFirebaseCollectionQuiet(collection, false, loadStatus); };
-          const fromQuery = function(query) {
-            return query.get().then(function(snapshot) {
+          const fromQuery = function(query, options) {
+            return query.get(options).then(function(snapshot) {
+              if (isCurrent() && typeof trackRead === 'function') trackRead('student.feature.' + name, snapshot);
               return snapshot.docs.map(function(doc) { return Object.assign({ firebaseDocId: doc.id }, doc.data()); }).filter(function(item) { return item.deleted !== true; });
             });
           };
@@ -11705,12 +11779,10 @@
         return function() { replaceArray(gamificationRewards, rows); };
       }
       if (name === 'gameRedemptions') {
-        const profile = firebaseUserProfile || {};
-        const linkedIds = [uid, profile.linkedStudentId, profile.studentDocId].concat(
-          Array.isArray(profile.linkedStudentIds) ? profile.linkedStudentIds : []
-        );
-        const specs = buildStudentOwnedQuerySpecs('gamificationRedemptions', linkedIds, uid);
-        const batches = await Promise.all(specs.map(function(spec) { return fromQuery(spec.query); }));
+        const specs = buildStudentOwnedQuerySpecs('gamificationRedemptions', getStudentGamificationLinkedIds(uid), uid);
+        const batches = await Promise.all(specs.map(function(spec) {
+          return fromQuery(spec.query, { source: 'server' });
+        }));
         const rows = new Map(batches.flat().map(function(row) { return [row.firebaseDocId, row]; }));
         return function() { replaceArray(gamificationRedemptions, Array.from(rows.values())); };
       }
@@ -11802,32 +11874,46 @@
         const id = String(enrollment.courseId || '').trim();
         if (id && !ids.includes(id)) ids.push(id);
       });
-      const directSnapshotsPromise = Promise.all(ids.slice(0, 30).map(function(id) {
-        return db.collection('courses').doc(id).get().catch(function(error) {
-          if (loadStatus) loadStatus.failed = true;
-          markFirestoreQuotaExceeded(error);
-          return null;
-        });
-      }));
-      const openCoursesPromise = grade
-        ? db.collection('courses').where('grade', '==', grade).limit(50).get().catch(function(error) {
-            if (loadStatus) loadStatus.failed = true;
-            markFirestoreQuotaExceeded(error);
-            return null;
-          })
-        : Promise.resolve(null);
-      const results = await Promise.all([directSnapshotsPromise, openCoursesPromise]);
+      const uid = firebaseUser.uid, version = studentDataSessionVersion;
+      const startedAt = Date.now();
+      const prior = studentLearningCourseCache.get(grade);
+      const fail = function(error) {
+        if (loadStatus) loadStatus.failed = true;
+        markFirestoreQuotaExceeded(error);
+        return null;
+      };
+      const snapshot = grade ? await db.collection('courses').where('grade', '==', grade).limit(50).get().catch(fail) : null;
+      const current = () => firebaseUser?.uid === uid && version === studentDataSessionVersion;
+      if (!current()) return [];
       const byId = new Map();
-      results[0].filter(function(doc) { return doc && doc.exists; }).forEach(function(doc) {
+      const covered = new Set();
+      if (snapshot) {
+        if (typeof trackRead === 'function') trackRead('student.home', snapshot);
+        const items = firebaseSnapshotItems(snapshot);
+        items.forEach(item => byId.set(String(item.firebaseDocId || item.id), item));
+        if (!snapshot.metadata?.fromCache && !snapshot.metadata?.hasPendingWrites) {
+          snapshot.docs.forEach(doc => covered.add(doc.id));
+          // A full limit page might be truncated. Never pass it off as a complete grade.
+          if (snapshot.docs.length < 50 && studentLearningCourseCache.get(grade) === prior) {
+            const rows = snapshot.docs.map(doc => Object.assign({}, doc.data(), { firebaseDocId: doc.id }))
+              .filter(row => row.deleted !== true);
+            studentLearningCourseCache.set(grade, { startedAt, promise: Promise.resolve(rows) });
+          }
+        }
+      }
+      const missing = ids.slice(0, 30).filter(id => !covered.has(id));
+      const direct = await Promise.all(missing.map(id => db.collection('courses').doc(id).get().catch(fail)));
+      if (!current()) return [];
+      direct.forEach(function(doc) {
+        if (doc && typeof trackRead === 'function') trackRead('student.home', doc);
+        if (!doc?.exists) return;
         rememberFirebaseDocumentSnapshot(doc);
         const item = Object.assign({ firebaseDocId: doc.id }, doc.data());
         if (item.deleted !== true) byId.set(String(doc.id), item);
       });
-      if (results[1]) firebaseSnapshotItems(results[1]).forEach(function(item) {
-        const id = String(item.firebaseDocId || item.id || '');
-        if (id) byId.set(id, item);
-      });
-      return Array.from(byId.values());
+      // Preserve enrollment order even though the grade query now finishes first.
+      return Array.from(new Set(ids.slice(0, 30).concat(Array.from(byId.keys()))))
+        .map(id => byId.get(id)).filter(Boolean);
     }
 
     async function getStudentAnnouncements(student, loadStatus) {
@@ -11847,6 +11933,7 @@
           .orderBy('updatedAt', 'desc')
           .limit(20)
           .get();
+        if (typeof trackRead === 'function') trackRead('student.home', snapshot);
         return firebaseSnapshotItems(snapshot);
       } catch (error) {
         if (loadStatus) loadStatus.failed = true;
@@ -11876,8 +11963,10 @@
       const uid = String(currentStudent.authUid || currentStudent.studentAuthUid || firebaseUser.uid);
       const scheduleGrade = getCurrentStudentScheduleGrade(course);
       const center = getCurrentStudentScheduleCenter(course);
+      const month = isQuotaOptimizedLoadingEnabled() ? (studentScheduleMonth || getLocalDateString().slice(0, 7)) : 'all';
       return {
-        key: JSON.stringify([firebaseUser.uid, name, courseIds, courseNames, studentIds, uid, scheduleGrade, center]),
+        month,
+        key: JSON.stringify([firebaseUser.uid, name, courseIds, courseNames, studentIds, uid, scheduleGrade, center, month]),
         courseIds: courseIds, courseNames: courseNames, grade: scheduleGrade, studentIds: studentIds, uid: uid
       };
     }
@@ -11890,15 +11979,18 @@
     async function readStudentCourseResource(name, scope) {
       if (name === 'line') {
         const snapshot = await db.collection('lineGroups').where('grade', '==', scope.grade).get({ source: 'server' });
+        if (typeof trackRead === 'function') trackRead('student.line', snapshot);
         return firebaseSnapshotItems(snapshot).filter(function(group) {
           return (group.status || 'active') === 'active' && group.lineUrl;
         });
       }
 
-      const collection = db.collection('monthlyPlanSessions');
+      let collection = db.collection('monthlyPlanSessions');
+      if (scope.month && scope.month !== 'all') collection = collection.where('monthKey', '==', scope.month);
       const requests = [];
       const add = function(field, operator, value, matches) {
         requests.push(collection.where(field, operator, value).get({ source: 'server' }).then(function(snapshot) {
+          if (typeof trackRead === 'function') trackRead('student.schedule', snapshot);
           return firebaseSnapshotItems(snapshot).filter(matches);
         }));
       };
@@ -11934,10 +12026,22 @@
       if (!scope) return false;
       const previous = studentCourseResources.get(scope.key);
       if (previous?.pending) return previous.pending;
-      if (!force && previous?.status === 'ready') return true;
+      if (typeof firestoreQuotaBlocked !== 'undefined' && firestoreQuotaBlocked) {
+        if (previous?.data) {
+          previous.status = 'error';
+          safeRun(name === 'line' ? renderStudentLineGroupButton : renderStudentMonthlyPlanSummary, 'student-course-cached');
+        }
+        return false;
+      }
+      if (!force && previous?.status === 'ready' && Date.now() - previous.loadedAt < 300000) {
+        if (typeof trackRead === 'function') trackRead('student.' + name, null);
+        return true;
+      }
+      const startedAt = Date.now();
       const uid = firebaseUser.uid;
       const version = studentDataSessionVersion;
-      const state = { status: 'loading', data: null, pending: null };
+      const state = { status: 'loading', data: name === 'schedule' ? previous?.data : null,
+        loadedAt: previous?.loadedAt, pending: null };
       studentCourseResources.set(scope.key, state);
       const render = name === 'line' ? renderStudentLineGroupButton : renderStudentMonthlyPlanSummary;
       const stillInSession = function() {
@@ -11949,6 +12053,7 @@
       state.pending = readStudentCourseResource(name, scope).then(function(data) {
         if (!stillInSession()) return false;
         state.data = data;
+        state.loadedAt = Date.now();
         state.status = 'ready';
         return true;
       }).catch(function(error) {
@@ -11960,6 +12065,7 @@
         return false;
       }).finally(function() {
         state.pending = null;
+        if (stillInSession() && typeof recordClientLoadTiming === 'function') recordClientLoadTiming('student.' + name, startedAt, state.status === 'ready');
         renderIfSelected();
       });
       renderIfSelected();
@@ -12060,7 +12166,10 @@
             return !live.groups[name]?.active || live.groups[name].failed;
           })) {
         const cachedStudent = findStudentForUserProfile(userProfile, uid);
-        if (cachedStudent) return cachedStudent;
+        if (cachedStudent) {
+          if (typeof trackRead === 'function') trackRead('student.home', null);
+          return cachedStudent;
+        }
       }
       const sessionVersion = studentDataSessionVersion;
       const startedAt = Date.now();
@@ -12121,12 +12230,67 @@
       });
     }
 
+    // Aggregates only. Never store the query, document, filter, or user identifier.
+    const pageReadStats = new Map();
+    function activeReadPage() {
+      return Array.from(document.querySelectorAll('.admin-tab:not(.hidden), .teacher-tab:not(.hidden)'))
+        .find(node => isStaffTabVisible(node.id))?.id || (isCurrentStudentSession() ? 'student.home' : 'other');
+    }
+
+    function trackRead(label, snapshot, duration) {
+      const page = label || 'other';
+      const stats = pageReadStats.get(page) || { docs: 0, hits: 0, duration: null };
+      if (duration != null) stats.duration = duration;
+      else if (snapshot == null || snapshot.metadata?.fromCache) stats.hits++;
+      else stats.docs += typeof snapshot === 'number' ? snapshot : snapshot.docs?.length ?? (snapshot.exists ? 1 : 0);
+      pageReadStats.set(page, stats);
+      if (document.querySelector('.read-monitor[open]')) renderReadMonitor();
+    }
+
+    function resetReadMonitor() {
+      pageReadStats.clear();
+      renderReadMonitor();
+    }
+
+    function renderReadMonitor() {
+      const monitors = document.querySelectorAll('.read-monitor');
+      if (!monitors.length) return;
+      const labels = {
+        'admin-dashboard': 'ภาพรวม', 'admin-students': 'รายชื่อนักเรียน', 'admin-courses': 'คอร์ส',
+        'admin-payment': 'ตรวจชำระเงิน', 'admin-payment-round': 'รอบชำระเงิน', 'admin-receipts': 'ใบเสร็จ',
+        'admin-finance-summary': 'สรุปการเงิน', 'admin-tuition-notices': 'แจ้งค่าเรียน',
+        'admin-activity-log': 'ประวัติการใช้งาน', 'admin-online-documents': 'เอกสารออนไลน์',
+        'teacher-attendance': 'เช็คชื่อ', 'teacher-students': 'รายชื่อนักเรียนของครู',
+        'teacher-dashboard': 'หน้าหลักครู', 'student.home': 'หน้าหลักนักเรียน', 'student.schedule': 'ตารางเรียน',
+        'student.courses': 'คอร์สตามชั้น', 'student.feature.onlineDocs': 'เอกสารนักเรียน',
+        'student.feature.onlineRoom': 'ห้องเรียนออนไลน์', 'student.feature.onDemand': 'วิดีโอย้อนหลัง',
+        'student.finance': 'การเงินนักเรียน', 'student.feature.games': 'กิจกรรมและรางวัล', 'student.line': 'กลุ่ม LINE',
+        'student.feature.exams': 'ข้อสอบ', 'student.feature.scores': 'คะแนน', other: 'ส่วนอื่น ๆ'
+      };
+      let docs = 0, hits = 0;
+      const rows = Array.from(pageReadStats.entries()).sort((a,b) => b[1].docs - a[1].docs);
+      const content = rows.map(function([page, stats]) {
+        docs += stats.docs;
+        hits += stats.hits;
+        return '<tr class="' + (stats.docs >= 100 ? 'usage-high' : '') + '"><td>' + escapeHtml(labels[page] || page) +
+          '</td><td>' + stats.docs.toLocaleString() + '</td><td>' + stats.hits + '</td><td>' +
+          (stats.duration == null ? '—' : (stats.duration / 1000).toFixed(2) + ' วิ') + '</td></tr>';
+      }).join('') || '<tr><td colspan="4">ยังไม่มีการโหลดในรอบนี้</td></tr>';
+      for (const monitor of monitors) {
+        monitor.querySelector('.read-monitor-rows').innerHTML = content;
+        monitor.querySelector('.read-monitor-summary').textContent = docs.toLocaleString() + ' เอกสาร · ใช้แคช ' + hits + ' ครั้ง';
+      }
+    }
+
     // Session-only diagnostics: fixed labels and durations, with no IDs or data.
     function recordClientLoadTiming(label, startedAt, success) {
       if (typeof window === 'undefined') return;
       const samples = window.ideaClubLoadTimings || (window.ideaClubLoadTimings = []);
       samples.push({ label: label, durationMs: Math.max(0, Date.now() - startedAt), success: !!success });
       if (samples.length > 200) samples.splice(0, samples.length - 200);
+      if (success && /^(staff\.tab\.|student\.)/.test(label)) {
+        trackRead(label.replace(/^staff\.tab\./, ''), null, samples[samples.length - 1].durationMs);
+      }
     }
 
     const STAFF_DATA_GROUPS = {
@@ -12205,7 +12369,7 @@
       // Attendance has its own date/grade-aware roster loader. Do not spend 50
       // reads on the generic first-page student query before loading that roster.
       'teacher-attendance': ['attendanceHistory'],
-      'teacher-students': ['courses', 'monthlyPlanSessions', 'studentGamificationProfiles', 'gamificationRedemptions'],
+      'teacher-students': ['courses'],
       'teacher-tools': []
     };
     let staffCollectionStates = {};
@@ -12238,6 +12402,17 @@
       attendanceRosterLoadState = { key: '', ready: false, promise: null, studentIds: [] };
       attendanceRosterCache.clear();
       if (typeof window !== 'undefined') window.ideaClubLoadTimings = [];
+      if (typeof resetReadMonitor === 'function') resetReadMonitor();
+      if (typeof teacherRosterState !== 'undefined') teacherRosterState = null;
+      if (typeof pickupHistory !== 'undefined') pickupHistory.length = 0;
+      if (typeof attendanceEditHistoryId !== 'undefined') attendanceEditHistoryId = '';
+      for (const id of ['teacherRosterStatus', 'adminStudentFreshness', 'teacherMobilePickupHistoryList',
+        'pickupHistoryTableBody', 'teacherStudentTableBody', 'teacherMobileStudentList', 'adminStudentTableBody']) {
+        const node = getElement(id);
+        if (node) node.textContent = '';
+      }
+      const rosterSelect = getElement('teacherRosterCourse');
+      if (rosterSelect && rosterSelect.options) rosterSelect.value = '';
       coreDataLoaded = false;
       if (typeof studentEntityCache !== 'undefined') studentEntityCache.clear();
       if (typeof courseEnrollmentEntityCache !== 'undefined') courseEnrollmentEntityCache.clear();
@@ -12281,6 +12456,7 @@
     function isStaffCollectionReady(name) {
       const state = staffCollectionStates[name];
       if (!state || state.status !== 'ready') return false;
+      if (name === 'attendanceHistory' && isQuotaOptimizedLoadingEnabled() && state.date !== getPickupDateValue()) return false;
       if (state.realtime) {
         const group = state.realtime.groups[name];
         return state.realtime === adminRealtimeSession && state.realtime.active && group && group.active && !group.failed;
@@ -12296,8 +12472,11 @@
       if (staffDataSessionUid !== uid) { resetStaffDataSession(); staffDataSessionUid = uid; }
       const version = studentDataSessionVersion;
       await Promise.all(names.map(function(name) {
-        const unbounded = (options.unboundedCollections || []).includes(name);
-        const previous = staffCollectionStates[name];
+        const unbounded = (options.unboundedCollections || []).includes(name) ||
+          (name === 'courses' && !!staffCollectionStates.courses?.unbounded);
+        const date = name === 'attendanceHistory' && isQuotaOptimizedLoadingEnabled() ? getPickupDateValue() : '';
+        const prior = staffCollectionStates[name];
+        const previous = date && prior?.date !== date ? null : prior;
         if (previous && previous.promise) {
           if (!unbounded || previous.unbounded) return previous.promise;
           return previous.promise.then(function() {
@@ -12305,8 +12484,12 @@
             return ensureStaffCollections([name], options);
           });
         }
-        if (!options.force && isStaffCollectionReady(name) && (!unbounded || previous.unbounded)) return Promise.resolve();
-        const state = { status: 'loading', promise: null, realtime: null, unbounded: unbounded };
+        if (!options.force && isStaffCollectionReady(name) && (!unbounded || previous.unbounded)) {
+          if (typeof trackRead === 'function') trackRead(options.page || name, null);
+          return;
+        }
+        const state = { status: 'loading', promise: null, realtime: null, unbounded: unbounded, date: date };
+        if (date && prior?.date !== date) pickupHistory.length = 0;
         const startedAt = Date.now();
         staffCollectionStates[name] = state;
         const isCurrent = function() { return firebaseUser && firebaseUser.uid === uid && studentDataSessionVersion === version && staffCollectionStates[name] === state; };
@@ -12330,7 +12513,10 @@
             }
             // Historical receipts and round settings do not need an open realtime stream.
             const financeSnapshot = name === 'receipts' || name === 'paymentMonths';
-            const items = name === 'payments' ? await getFirebasePaymentCollection(false, status) : await getFirebaseCollection(name, false, status, { unbounded: unbounded || financeSnapshot, source: name === 'courses' && unbounded ? 'server' : undefined });
+            const items = name === 'payments' ? await getFirebasePaymentCollection(false, status) : await getFirebaseCollection(name, false, status, {
+              unbounded: unbounded || financeSnapshot, attendanceDate: date, page: options.page,
+              source: date || (name === 'courses' && unbounded) ? 'server' : undefined
+            });
             if (!isCurrent()) return;
             if (status.failed) throw new Error('โหลดข้อมูล ' + name + ' ไม่สำเร็จ');
             if (name === 'settings') {
@@ -12344,6 +12530,10 @@
               replaceArray(getStaffCollectionTargets()[name], items);
             }
             state.status = 'ready';
+            state.loadedAt = Date.now();
+            const minutes = { settings: 30, courses: 15, onlineRooms: 10, onlineDocuments: 10, monthlyPlanSessions: 5,
+              students: 5, studentGamificationProfiles: 5, gamificationRedemptions: 5 };
+            if (isQuotaOptimizedLoadingEnabled() && minutes[name]) state.refreshAfter = state.loadedAt + minutes[name] * 60000;
             if (financeSnapshot) {
               state.unbounded = true;
               state.refreshAfter = Date.now() + 5 * 60 * 1000;
@@ -12416,7 +12606,7 @@
             }
           })
         : Promise.resolve();
-      const collectionOptions = { unboundedCollections: getStaffTabUnboundedCollections(tabId) };
+      const collectionOptions = { unboundedCollections: getStaffTabUnboundedCollections(tabId), page: tabId };
       const pending = Promise.all([ensureStaffCollections(getStaffTabCollections(tabId), collectionOptions), rosterTask]).then(async function() {
         if (!firebaseUser || firebaseUser.uid !== uid || studentDataSessionVersion !== version) return false;
         if (tabId === 'teacher-attendance' && !isAttendanceRosterReadyForDate(getPickupDateValue())) await loadAttendanceRosterForDate(getPickupDateValue());
@@ -12424,7 +12614,7 @@
         if (typeof loadStudentDisplayRecords === 'function' &&
             !(tabId === 'teacher-students' && isQuotaOptimizedLoadingEnabled())) {
           const targets = getStaffCollectionTargets();
-          const displayRecords = getStaffTabCollections(tabId).filter(function(name) { return !['students', 'teachers', 'courses'].includes(name); })
+          const displayRecords = getStaffTabCollections(tabId).filter(function(name) { return !['students', 'teachers', 'courses', 'attendanceHistory'].includes(name); })
             .reduce(function(records, name) { return records.concat(targets[name] || []); }, []);
           await loadStudentDisplayRecords(displayRecords);
           if (!firebaseUser || firebaseUser.uid !== uid || studentDataSessionVersion !== version) return false;
@@ -12459,8 +12649,46 @@
         requestStaffTabData(tabId);
         return false;
       }
+      if (typeof trackRead === 'function' && !staffTabLoadPromises[tabId] &&
+          getElement(tabId)?.getAttribute('data-staff-data-state') === 'ready') trackRead(tabId, null);
       setStaffTabLoadStatus(tabId, 'ready');
       return true;
+    }
+
+    // Publish both lists together. A failed read must never look like a zero balance.
+    async function loadTeacherRosterRewards(roster, isCurrent) {
+      const ids = Array.from(new Set(roster.flatMap(getStudentRedemptionIdentitySet)));
+      if (!ids.length) return;
+      const keys = ids.flatMap(id => Number.isSafeInteger(Number(id)) && String(Number(id)) === id ? [id, Number(id)] : [id]);
+      // Keep the aliases of each identity in the same OR query where possible.
+      const filters = fields => keys.flatMap(value => fields.map(field => ({ field, values: [value] })));
+      const [profiles, redemptions] = await Promise.all([
+        readFirestoreFieldMatches('studentGamificationProfiles', filters(['studentId', 'authUid']), isCurrent, 'teacher-students'),
+        readFirestoreFieldMatches('gamificationRedemptions', filters(['studentId', 'authUid', 'studentDocId',
+          'studentFirebaseDocId', 'memberId', 'memberID', 'studentMemberId', 'studentAuthUid', 'uid', 'id', 'firebaseDocId']), isCurrent, 'teacher-students')
+      ]);
+      if (!isCurrent()) return;
+      // Older profiles may only identify the student by the generated document ID.
+      const missing = roster.filter(student => !profiles.some(profile =>
+        String(profile.studentId || '') === getStudentRecordDocId(student) ||
+        (profile.authUid && profile.authUid === (student.authUid || student.studentAuthUid)) ||
+        profile.firebaseDocId === getStudentGamificationProfileId(student))).map(getStudentGamificationProfileId);
+      if (missing.length) {
+        const queries = buildReceiptInQueries(db.collection('studentGamificationProfiles'),
+          firebase.firestore.FieldPath.documentId(), Array.from(new Set(missing)));
+        profiles.push(...await readReceiptQueryRows(queries, isCurrent, 'teacher-students'));
+      }
+      if (!isCurrent()) return;
+      const idSet = new Set(ids);
+      const profileIds = new Set(roster.map(getStudentGamificationProfileId));
+      const merge = function(target, rows, matches) {
+        const keep = target.filter(row => !matches(row));
+        const byId = new Map(keep.concat(rows).map(row => [row.firebaseDocId || row.id, row]));
+        replaceArray(target, Array.from(byId.values()));
+      };
+      merge(studentGamificationProfiles, profiles, row => profileIds.has(row.firebaseDocId || row.id) ||
+        idSet.has(String(row.studentId)) || idSet.has(String(row.authUid)));
+      merge(gamificationRedemptions, redemptions, row => getStudentRedemptionIdentitySet(row).some(id => idSet.has(id)));
     }
 
     async function loadTeacherStudentQuests(student) {
@@ -12612,10 +12840,12 @@
     }
 
     const studentDisplayLoads = new Map();
-    async function loadStudentDisplayRecords(records) {
+    async function loadStudentDisplayRecords(records, legacy) {
       if (!firebaseReady || !db || !firebaseUser || isCurrentStudentSession() || firestoreQuotaBlocked) return false;
       const uid = firebaseUser.uid, version = studentDataSessionVersion;
       const queries = new Map();
+      const retry = [];
+      const page = typeof activeReadPage === 'function' ? activeReadPage() : null;
       const add = function(field, value) {
         value = studentDisplayText(value);
         if (!value || (field === '__name__' && value.includes('/'))) return;
@@ -12632,13 +12862,19 @@
           return;
         }
         ['paymentItems', 'items', 'students', 'records'].forEach(function(key) { if (Array.isArray(record[key])) record[key].forEach(collect); });
-        if (!record.studentName && !record.student && !record.studentId && !record.studentMemberId && !record.studentUid && !record.studentAuthUid) return;
+        if (!record.studentName && !record.student && !record.studentId && !record.studentDocId && !record.studentFirebaseDocId &&
+            !record.studentMemberId && !record.studentUid && !record.studentAuthUid) return;
         const cached = findStudentForDisplay(record);
         if (cached && Object.prototype.hasOwnProperty.call(cached, 'nickname')) return;
         const memberId = (cached && cached.memberId) || record.studentMemberId || record.memberId;
         const docId = (cached && (cached.firebaseDocId || cached.id)) || record.studentDocId || record.studentFirebaseDocId || record.studentId;
+        if (!legacy && docId && !String(docId).includes('/')) {
+          add('__name__', docId);
+          retry.push(record);
+          return;
+        }
         if (memberId) add('memberId', memberId);
-        if (docId) { add('__name__', docId); add('studentId', docId); add('memberId', docId); }
+        if (docId) { add('studentId', docId); add('memberId', docId); }
         const authUid = record.studentAuthUid || record.studentUid || record.authUid;
         if (authUid) add('authUid', authUid);
         if (!memberId && !docId && !authUid) add('name', record.studentName || record.student);
@@ -12658,6 +12894,7 @@
                 const queryField = field === '__name__' ? firebase.firestore.FieldPath.documentId() : field;
                 const snapshot = await db.collection('students').where(queryField, 'in', chunk).get();
                 if (!firebaseUser || firebaseUser.uid !== uid || studentDataSessionVersion !== version || isCurrentStudentSession()) return false;
+                if (page) trackRead(page, snapshot);
                 const loaded = snapshot.docs.map(function(doc) { return Object.assign({}, doc.data(), { firebaseDocId: doc.id }); }).filter(function(item) { return item.deleted !== true; });
                 mergeStudentEntityRecords(loaded);
                 rebuildStudentLookupMap();
@@ -12674,7 +12911,11 @@
           tasks.push(studentDisplayLoads.get(key));
         }
       });
-      return (await Promise.all(tasks)).some(Boolean);
+      const loaded = (await Promise.all(tasks)).some(Boolean);
+      if (retry.length && firebaseUser?.uid === uid && studentDataSessionVersion === version) {
+        return await loadStudentDisplayRecords(retry, true) || loaded;
+      }
+      return loaded;
     }
 
     function actionCall(functionName) {
@@ -13024,6 +13265,29 @@
       }), { merge: true });
     }
 
+    function invalidateReadCache(collectionName) {
+      if (['students', 'courseEnrollments', 'courses'].includes(collectionName)) {
+        attendanceRosterCache.clear();
+        if (teacherRosterState) teacherRosterState.loadedAt = 0;
+        if (collectionName === 'students') studentDisplayLoads.clear();
+        if (collectionName === 'courses') {
+          studentLearningCourseCache.clear();
+          attendanceRosterLoadState.ready = false;
+        }
+      }
+      if (collectionName === 'monthlyPlanSessions' || collectionName === 'lineGroups') {
+        studentCourseResources.clear();
+      }
+      if (['courses', 'onlineRooms', 'onlineDocuments', 'onDemandClips'].includes(collectionName)) {
+        Object.keys(STUDENT_FEATURE_VIEWS).forEach(function(name) {
+          const collection = STUDENT_FEATURE_VIEWS[name].collection;
+          if (studentFeatureStates[name] && collection && (collection === collectionName || collectionName === 'courses')) {
+            studentFeatureStates[name].loadedAt = 0;
+          }
+        });
+      }
+    }
+
     async function setFirebaseDocument(collectionName, item, options) {
       options = options || {};
       if (!firebaseReady || !db || !item) throw new Error('Firebase ยังไม่พร้อมใช้งาน');
@@ -13062,6 +13326,7 @@
         throw error;
       }
       rememberFirebaseDocument(collectionName, docId);
+      if (typeof invalidateReadCache === 'function') invalidateReadCache(collectionName);
       if ((collectionName === 'receipts' || collectionName === 'payments') && typeof markAdminReceiptCachesStale === 'function') markAdminReceiptCachesStale();
       if (['payments', 'receipts', 'paymentBundles', 'paymentMonths'].includes(collectionName) && typeof markPaymentReviewCachesStale === 'function') markPaymentReviewCachesStale();
       if ((collectionName === 'payments' || collectionName === 'receipts') && typeof markFinanceSummaryDataStale === 'function') {
@@ -13107,6 +13372,7 @@
         updatedByEmail: auditUser.email,
         updatedByName: auditUser.displayName
       }, { merge: true });
+      if (typeof invalidateReadCache === 'function') invalidateReadCache(collectionName);
       if ((collectionName === 'receipts' || collectionName === 'payments') && typeof markAdminReceiptCachesStale === 'function') markAdminReceiptCachesStale();
       if (['payments', 'receipts', 'paymentBundles', 'paymentMonths'].includes(collectionName) && typeof markPaymentReviewCachesStale === 'function') markPaymentReviewCachesStale();
       if ((collectionName === 'payments' || collectionName === 'receipts') && typeof markFinanceSummaryDataStale === 'function') {
@@ -16703,10 +16969,13 @@
       if (selectedTab) selectedTab.classList.remove('hidden');
       if (tabId !== 'teacher-tools') restoreTeacherEmbeddedTool();
       if (tabId === 'teacher-attendance') {
-        ['attendanceHistory'].forEach(function(name) {
-          const state = staffCollectionStates[name];
-          if (state && !state.promise) state.status = 'idle';
-        });
+        initAttendanceDateToToday({ resetManualOverride: true });
+        const history = staffCollectionStates.attendanceHistory;
+        if (history && !history.promise && (!isQuotaOptimizedLoadingEnabled() || Date.now() - history.loadedAt >= 60000)) {
+          history.status = 'idle';
+        }
+        if (isQuotaOptimizedLoadingEnabled() && (!isStaffCollectionReady('courses') ||
+            Date.now() - attendanceRosterLoadState.loadedAt >= 5 * 60000)) attendanceRosterLoadState.ready = false;
       }
       renderTeacherTabContent(tabId);
     }
@@ -16717,14 +16986,16 @@
       if (tabId === 'teacher-students') {
         const optimized = isQuotaOptimizedLoadingEnabled();
         getElement('teacherRosterCourseControls')?.classList.toggle('hidden', !optimized);
-        if (optimized) renderRosterCourseOptions('teacherRosterCourse', getTeacherVisibleCourses());
+        if (optimized) {
+          renderRosterCourseOptions('teacherRosterCourse', getTeacherVisibleCourses());
+          if (getElement('teacherRosterCourse')?.value && !teacherRosterState?.failed) loadTeacherRoster(false);
+        }
         renderTeacherStudents();
       }
       if (tabId === 'teacher-dashboard') { renderTodayTeachingList(); renderTeacherDashboardSummary(); }
       if (tabId === 'teacher-online') renderTeacherOnlineClasses();
       if (tabId === 'teacher-private-lessons') renderTeacherPrivateLessons();
       if (tabId === 'teacher-attendance') {
-        initAttendanceDateToToday({ resetManualOverride: true });
         applyTeacherAttendanceShortcut();
         renderPickupList();
         renderPickupHistory();
@@ -17163,19 +17434,26 @@
       }
       const uid = firebaseUser.uid, version = studentDataSessionVersion;
       const previous = teacherRosterState;
-      if (!force && previous?.uid === uid && previous.version === version && previous.scope === scope &&
-          (previous.records || previous.loading)) return;
-      const state = { uid: uid, version: version, scope: scope, records: null, loading: true };
+      const same = previous?.uid === uid && previous.version === version && previous.scope === scope;
+      if (same && previous.loading) return;
+      if (same && !force && previous.records && !previous.failed && Date.now() - previous.loadedAt < 300000) {
+        if (typeof trackRead === 'function') trackRead('teacher-students', null);
+        return;
+      }
+      const startedAt = Date.now();
+      const state = { uid: uid, version: version, scope: scope, records: same ? previous.records : null, loading: true };
       teacherRosterState = state;
-      if (status) status.textContent = 'กำลังโหลดรายชื่อ…';
+      if (status) status.textContent = state.records ? 'กำลังอัปเดตรายชื่อและรางวัล…' : 'กำลังโหลดรายชื่อ…';
       renderTeacherStudents();
       const isCurrent = function() {
         return teacherRosterState === state && firebaseUser?.uid === uid && studentDataSessionVersion === version;
       };
       try {
+        let records;
         if (scope === 'all') {
-          await ensureStaffCollections(['students'], { force: !!force, unboundedCollections: ['students'] });
-          if (isCurrent()) state.records = [];
+          await ensureStaffCollections(['students', 'monthlyPlanSessions', 'studentGamificationProfiles', 'gamificationRedemptions'],
+            { force: !!force || same, unboundedCollections: ['students'], page: 'teacher-students' });
+          records = [];
         } else {
           const course = getTeacherVisibleCourses().find(function(course) { return String(course.id || course.firebaseDocId) === scope; });
           if (!course) throw new Error('ไม่พบคอร์ส');
@@ -17183,20 +17461,28 @@
           if (isCurrent()) {
             mergeStudentEntityRecords(data.students);
             rebuildStudentLookupMap();
-            state.records = data.students.filter(function(student) {
+            records = data.students.filter(function(student) {
               return isStudentInTeacherCourseList(student, [course]) || data.enrollments.some(function(enrollment) {
                 return isCourseEnrollmentCurrent(enrollment) && enrollmentBelongsToStudent(enrollment, student);
               });
             });
           }
         }
-        if (isCurrent() && status) status.textContent = '';
+        if (scope !== 'all' && isCurrent()) await loadTeacherRosterRewards(records.filter(isStudentVisibleToTeacher), isCurrent);
+        if (!isCurrent()) return;
+        state.records = records;
+        state.loadedAt = Date.now();
+        if (status) status.textContent = 'อัปเดต ' + new Date().toLocaleTimeString('th-TH');
       } catch (error) {
         markFirestoreQuotaExceeded(error);
-        if (isCurrent() && status) status.textContent = 'โหลดรายชื่อไม่สำเร็จ กรุณาลองใหม่';
+        state.failed = true;
+        if (isCurrent() && status) status.textContent = (state.records ? 'แสดงข้อมูลเดิม · ' : '') + 'โหลดรายชื่อหรือรางวัลไม่ครบ กรุณาโหลดใหม่';
       } finally {
         state.loading = false;
-        if (isCurrent()) renderTeacherStudents();
+        if (isCurrent()) {
+          if (typeof recordClientLoadTiming === 'function') recordClientLoadTiming('staff.tab.teacher-students', startedAt, !state.failed);
+          renderTeacherStudents();
+        }
       }
     }
 
@@ -18048,6 +18334,10 @@
     }
 
     function attendanceDataReadyForChanges() {
+      if (firestoreQuotaBlocked) {
+        setAttendanceResult('โควตาเต็ม · ดูได้เฉพาะข้อมูลที่โหลดแล้ว', '#dc2626');
+        return false;
+      }
       if (isAttendanceRosterReadyForDate(getPickupDateValue()) && isStaffCollectionReady('attendanceHistory')) return true;
       setAttendanceResult('ข้อมูลรายชื่อหรือประวัติยังโหลดไม่ครบ กรุณาลองใหม่ก่อนบันทึก', '#dc2626');
       return false;
@@ -18117,7 +18407,16 @@
       pickupCurrentPage = 1;
       setAttendanceResult('กำลังโหลดรายชื่อนักเรียนตามวันเรียน...', '#6b7280');
       try {
-        await loadAttendanceRosterForDate(selectedDate);
+        attendanceEditHistoryId = '';
+        const date = getPickupDateValue();
+        const pending = Promise.all([
+          loadAttendanceRosterForDate(date),
+          ensureStaffCollections(['attendanceHistory'], { page: 'teacher-attendance' })
+        ]);
+        renderPickupHistory();
+        await pending;
+        if (date !== getPickupDateValue() || !isStaffCollectionReady('attendanceHistory')) return;
+        renderPickupHistory();
         renderPickupList();
         setAttendanceResult('', '');
       } catch (error) {
@@ -18251,6 +18550,9 @@
     async function ensureAttendanceCoursesLoaded() {
       const uid = String(firebaseUser && firebaseUser.uid || '');
       if (!uid) throw new Error('ไม่พบ session เจ้าหน้าที่');
+      if (isQuotaOptimizedLoadingEnabled()) {
+        return ensureStaffCollections(['courses'], { unboundedCollections: ['courses'], page: 'teacher-attendance' });
+      }
       if (attendanceCourseRosterLoadedForUid === uid) return;
       if (attendanceCourseRosterLoadPromise) return attendanceCourseRosterLoadPromise;
       const version = studentDataSessionVersion;
@@ -18291,11 +18593,11 @@
       }));
       const [rows, enrollments] = await Promise.all([
         typeof firebaseUser !== 'undefined' && typeof firebaseUser?.getIdToken === 'function'
-          ? readFirestoreFieldMatches('students', studentFilters, isCurrent)
+          ? readFirestoreFieldMatches('students', studentFilters, isCurrent, includeEnrollments ? 'teacher-students' : 'teacher-attendance')
           : readReceiptQueryRows(studentFilters.flatMap(function(filter) {
             return buildReceiptInQueries(studentCollection, filter.field, filter.values);
           }), isCurrent),
-        includeEnrollments ? readReceiptQueryRows(buildReceiptInQueries(db.collection('courseEnrollments'), 'courseId', ids), isCurrent) : []
+        includeEnrollments ? readReceiptQueryRows(buildReceiptInQueries(db.collection('courseEnrollments'), 'courseId', ids), isCurrent, 'teacher-students') : []
       ]);
       if (!isCurrent()) return { students: [], enrollments: [] };
       const unresolved = enrollments.filter(function(enrollment) {
@@ -18318,10 +18620,13 @@
       if (!uid || !firebaseReady || !db) throw new Error('Firebase ยังไม่พร้อมใช้งาน');
       const targetDate = String(dateText || getPickupDateValue());
       const stateKey = uid + '|' + targetDate;
-      if (!options.force && attendanceRosterLoadState.key === stateKey && attendanceRosterLoadState.promise) {
+      if (attendanceRosterLoadState.key === stateKey && attendanceRosterLoadState.promise && !!options.legacy === !!attendanceRosterLoadState.legacy) {
         return attendanceRosterLoadState.promise;
       }
-      if (!options.force && isAttendanceRosterReadyForDate(targetDate)) return;
+      if (!options.force && isAttendanceRosterReadyForDate(targetDate)) {
+        if (typeof trackRead === 'function') trackRead('teacher-attendance', null);
+        return;
+      }
 
       const requestSequence = ++attendanceRosterLoadSequence;
       const version = studentDataSessionVersion;
@@ -18336,7 +18641,7 @@
         const cached = attendanceRosterCache.get(queryKey);
         if (!options.force && cached && Date.now() - cached.loadedAtMs < 60000) {
           if (requestSequence === attendanceRosterLoadSequence) {
-            attendanceRosterLoadState = { key: stateKey, ready: true, promise: null, studentIds: cached.studentIds.slice() };
+            attendanceRosterLoadState = { key: stateKey, ready: true, loadedAt: cached.loadedAtMs, promise: null, studentIds: cached.studentIds.slice() };
           }
           return;
         }
@@ -18369,10 +18674,10 @@
         });
         attendanceRosterCache.set(queryKey, { loadedAtMs: Date.now(), studentIds: studentIds.slice() });
         if (requestSequence === attendanceRosterLoadSequence) {
-          attendanceRosterLoadState = { key: stateKey, ready: true, promise: null, studentIds: studentIds };
+          attendanceRosterLoadState = { key: stateKey, ready: true, loadedAt: Date.now(), promise: null, studentIds: studentIds };
         }
       })();
-      attendanceRosterLoadState = { key: stateKey, ready: false, promise: pending, studentIds: [] };
+      attendanceRosterLoadState = { key: stateKey, ready: false, promise: pending, legacy: !!options.legacy, studentIds: [] };
       try {
         await pending;
       } catch (error) {
@@ -18487,7 +18792,7 @@
       setAttendanceResult('กำลังโหลดข้อมูลล่าสุด...', '#6b7280');
       try {
         await Promise.all([
-          legacyRoster === true ? Promise.resolve() : ensureStaffCollections(['attendanceHistory'], { force: true }),
+          ensureStaffCollections(['attendanceHistory'], { force: true, page: 'teacher-attendance' }),
           loadAttendanceRosterForDate(getPickupDateValue(), { force: true, legacy: legacyRoster === true })
         ]);
         if (!firebaseUser || firebaseUser.uid !== uid || studentDataSessionVersion !== version) return;
@@ -18738,7 +19043,7 @@
 
     async function setPickupStatus(id, status) {
       if (isCurrentStudentSession()) { alert('ไม่มีสิทธิ์'); return; }
-      if (!attendanceDataReadyForChanges()) return;
+      if (attendanceSaving || !attendanceDataReadyForChanges()) return;
       if (!VALID_PICKUP_STATUSES.includes(status)) { return; }
       const selectedDate = getPickupDateValue();
       if (!validateAttendanceDate(selectedDate)) return;
@@ -18769,6 +19074,10 @@
         return;
       }
 
+      // Individual taps share a short date-specific check. Always validate a bulk or final save.
+      if (isQuotaOptimizedLoadingEnabled() && Date.now() - staffCollectionStates.attendanceHistory.loadedAt >= 60000 &&
+          !await verifyAttendanceHistory(selectedDate, selectedGrade, selectedCourseId,
+            findAttendanceHistoryFor(selectedDate, selectedGrade, selectedCourseId))) return;
       if (item) item.status = status;
 
       if (student) {
@@ -18815,7 +19124,7 @@
 
     async function markAllPickup(status) {
       if (isCurrentStudentSession()) { alert('ไม่มีสิทธิ์'); return; }
-      if (!attendanceDataReadyForChanges()) return;
+      if (attendanceSaving || !attendanceDataReadyForChanges()) return;
       if (!VALID_PICKUP_STATUSES.includes(status)) return;
       const selectedDate = getPickupDateValue();
       if (!validateAttendanceDate(selectedDate)) return;
@@ -18826,6 +19135,8 @@
         renderPickupList();
         return;
       }
+      if (!await verifyAttendanceHistory(selectedDate, selectedGrade, selectedCourseId,
+          findAttendanceHistoryFor(selectedDate, selectedGrade, selectedCourseId))) return;
       const filteredIds = getFilteredPickupList()
         .filter(function(item) { return item.hasClassToday; })
         .map(function(item) { return String(item.id); });
@@ -19020,6 +19331,11 @@
       if (!tbody && !mobileList) return;
 
       const sortedHistory = pickupHistory.slice().reverse();
+      const stamp = staffCollectionStates.attendanceHistory?.loadedAt;
+      for (const id of ['attendanceUpdatedAt', 'attendanceMobileUpdatedAt']) {
+        const label = getElement(id);
+        if (label) label.textContent = stamp ? getPickupDateValue() + ' · อัปเดต ' + new Date(stamp).toLocaleTimeString('th-TH') : '';
+      }
       const rows = sortedHistory.map(function(item) {
         const id = String(item.id || item.firebaseDocId || '');
         const isEditing = attendanceEditHistoryId && String(attendanceEditHistoryId) === id;
@@ -19089,17 +19405,42 @@
       setAttendanceResult('เปิดโหมดแก้ไขประวัติ ' + (item.date || '-') + ' · ' + (item.courseScope || '-') + ' แล้ว แก้สถานะแล้วกดบันทึกอีกครั้ง', '#d97706');
     }
 
+    async function verifyAttendanceHistory(date, grade, course, previous) {
+      if (!isQuotaOptimizedLoadingEnabled()) return true;
+      const uid = firebaseUser?.uid, version = studentDataSessionVersion;
+      if (!uid || firestoreQuotaBlocked) return false;
+      const key = row => row && String(row.firebaseDocId || row.id);
+      const revision = row => JSON.stringify([key(row), previous?.updatedAt && row?.updatedAt, row?.studentIds, row?.present, row?.absent, row?.parent]);
+      const before = revision(previous);
+      try {
+        await ensureStaffCollections(['attendanceHistory'], { force: true, page: 'teacher-attendance' });
+        if (uid !== firebaseUser?.uid || version !== studentDataSessionVersion || !isTeacherAttendanceTabActive() ||
+            getPickupDateValue() !== date || grade !== getSelectedAttendanceGrade() || course !== getSelectedAttendanceCourseId() ||
+            !attendanceDataReadyForChanges()) return false;
+        const latest = previous ? pickupHistory.find(row => key(row) === key(previous)) : findAttendanceHistoryFor(date, grade, course);
+        if (before === revision(latest)) return true;
+        attendanceEditHistoryId = '';
+        renderPickupHistory();
+        renderPickupList();
+        setAttendanceResult('ประวัติมีการเปลี่ยนแปลง กรุณาตรวจสอบก่อนทำรายการอีกครั้ง', '#d97706');
+      } catch (error) {
+        setAttendanceResult('ตรวจสอบประวัติล่าสุดไม่ได้ กรุณารีเฟรชก่อนทำรายการ', '#dc2626');
+      }
+      return false;
+    }
+
     async function deleteAttendanceHistory(historyId) {
       if (isCurrentStudentSession()) { alert('ไม่มีสิทธิ์'); return; }
-      if (!attendanceDataReadyForChanges()) return;
+      if (attendanceSaving || !attendanceDataReadyForChanges()) return;
       const item = pickupHistory.find(function(record) {
         return String(record.id || record.firebaseDocId || '') === String(historyId);
       });
       if (!item) { setAttendanceResult('ไม่พบประวัติที่ต้องการลบ', '#dc2626'); return; }
       if (!confirm('ลบประวัติเช็คชื่อ ' + (item.date || '-') + ' · ' + (item.courseScope || '-') + ' ?\nการลบจะไม่สามารถกู้คืนได้')) return;
       try {
+        if (!await verifyAttendanceHistory(item.date, getSelectedAttendanceGrade(), getSelectedAttendanceCourseId(), item)) return;
         await deleteFirebaseDocument('attendanceHistory', item);
-        const idx = pickupHistory.indexOf(item);
+        const idx = pickupHistory.findIndex(row => String(row.id || row.firebaseDocId) === String(historyId));
         if (idx !== -1) pickupHistory.splice(idx, 1);
         if (attendanceEditHistoryId === String(historyId)) attendanceEditHistoryId = '';
         renderPickupList();
@@ -19119,6 +19460,17 @@
       if (!validateAttendanceDate(selectedDate)) return;
       const selectedGrade = getSelectedAttendanceGrade();
       const selectedCourseId = getSelectedAttendanceCourseId();
+      const before = findAttendanceHistoryFor(selectedDate, selectedGrade, selectedCourseId);
+      if (before && !isAttendanceEditModeFor(selectedDate, selectedGrade, selectedCourseId)) {
+        setAttendanceResult('บันทึกแล้ว กรุณาเลือกแก้ไขจากประวัติก่อน', '#dc2626');
+        return;
+      }
+      attendanceSaving = true;
+      try {
+        if (!await verifyAttendanceHistory(selectedDate, selectedGrade, selectedCourseId, before)) return;
+      } finally {
+        attendanceSaving = false;
+      }
       const existingHistory = findAttendanceHistoryFor(selectedDate, selectedGrade, selectedCourseId);
       if (existingHistory && !isAttendanceEditModeFor(selectedDate, selectedGrade, selectedCourseId)) {
         setAttendanceResult('ชุดเช็คชื่อนี้บันทึกแล้ว หากต้องการแก้ไขให้กดปุ่ม "แก้ไข" จากประวัติการเช็คชื่อก่อน', '#dc2626');
@@ -19163,8 +19515,10 @@
           studentUpdateTasks.push(setFirebaseDocument('students', student));
         });
         await Promise.all(studentUpdateTasks.concat([setFirebaseDocument('attendanceHistory', historyItem)]));
+        if (selectedDate !== getPickupDateValue()) return;
         if (existingHistory) {
           Object.assign(existingHistory, historyItem);
+          delete existingHistory.updatedAt;
         } else {
           pickupHistory.push(historyItem);
         }
@@ -19263,6 +19617,7 @@
       if (!requireStaffTabData(tabId)) return;
       if (adminPaymentRenderDirty.size) requestAdminPaymentRender([]);
       if (tabId === 'admin-dashboard') {
+        renderReadMonitor();
         if (isQuotaOptimizedLoadingEnabled()) {
           loadAdminDashboardQuotaSummary(false).then(function() { safeRun(renderAdminDashboard, 'admin-dashboard-quota'); }).catch(function(error) {
             console.warn('dashboard aggregate load failed:', error);
@@ -19814,6 +20169,7 @@
           }
         }));
         snapshots.forEach(function(snapshot) {
+          if (typeof trackRead === 'function') trackRead('admin-students', snapshot);
           firebaseSnapshotItems(snapshot).forEach(function(item) {
             if (!(studentList || []).some(function(student) { return enrollmentBelongsToStudent(item, student); })) return;
             byId.set(String(item.firebaseDocId || item.id || ''), item);
@@ -20125,15 +20481,35 @@
       return JSON.stringify(getAdminStudentServerFilterState());
     }
 
-    async function readAdminStudentBatch(filter, cursor, limit) {
+    async function readAdminStudentBatch(filter, cursor, limit, cache) {
+      // The server filters only by grade. A change of local search text can reuse
+      // the same candidate page, including a request already in progress.
+      const key = JSON.stringify([filter.grade, cursor?.id || '', limit]);
+      const cached = cache?.get(key);
+      if (cached && Date.now() - cached.startedAt < 60000) {
+        if (typeof trackRead === 'function') trackRead('admin-students', null);
+        return cached.promise;
+      }
       let query = db.collection('students');
       if (filter.grade !== 'ทั้งหมด') query = query.where('grade', '==', filter.grade);
       query = query.orderBy(firebase.firestore.FieldPath.documentId()).limit(limit);
       if (cursor) query = query.startAfter(cursor);
-      return query.get({ source: 'server' });
+      const entry = { startedAt: Date.now() };
+      entry.promise = query.get({ source: 'server' }).then(function(snapshot) {
+        if (typeof trackRead === 'function') trackRead('admin-students', snapshot);
+        return snapshot;
+      }).catch(function(error) {
+        if (cache?.get(key) === entry) cache.delete(key);
+        throw error;
+      });
+      if (cache) {
+        cache.set(key, entry);
+        if (cache.size > 15) cache.delete(cache.keys().next().value);
+      }
+      return entry.promise;
     }
 
-    async function readAdminStudentMatches(filter, cursor, isCurrent, loadAll) {
+    async function readAdminStudentMatches(filter, cursor, isCurrent, loadAll, cache) {
       const studentsFound = [];
       const enrollmentsFound = [];
       const needsEnrollmentFilter = filter.courseStatus !== 'ทั้งหมด' || filter.payment !== 'ทั้งหมด';
@@ -20143,7 +20519,7 @@
         if (!isCurrent()) return null;
         if (firestoreQuotaBlocked) throw new Error(getFirestoreQuotaExceededMessage());
         const limit = loadAll ? adminStudentPerPage : adminStudentPerPage - studentsFound.length;
-        const snapshot = await readAdminStudentBatch(filter, cursor, limit);
+        const snapshot = await readAdminStudentBatch(filter, cursor, limit, loadAll ? null : cache);
         if (!isCurrent()) return null;
         if (snapshot.docs.length) cursor = snapshot.docs[snapshot.docs.length - 1];
         hasMore = snapshot.docs.length === limit;
@@ -20167,6 +20543,8 @@
 
     async function loadAdminStudentServerPage(direction, force) {
       if (!isQuotaOptimizedLoadingEnabled()) { renderAdminStudents(); return false; }
+      clearTimeout(adminStudentServerLoadTimer);
+      adminStudentServerLoadTimer = null;
       if (!firebaseReady || !db || !firebaseUser || !canUseAdminTabOperation('admin-students') || !isStaffTabVisible('admin-students')) return false;
       const filter = getAdminStudentServerFilterState();
       const key = JSON.stringify(filter);
@@ -20175,12 +20553,17 @@
       const sameFilter = state.key === key && !!state.view;
       const page = !force && sameFilter ? state.page + direction : 1;
       if (page < 1 || (direction > 0 && sameFilter && !state.view?.hasMore)) return false;
-      if (state.pending?.key === key && !force) return false;
-      if (force) state.pageCache.clear();
+      if (state.pending?.key === key) return false;
+      state.batches ||= new Map();
+      if (force && !firestoreQuotaBlocked) {
+        state.pageCache.clear();
+        state.batches.clear();
+      }
       const pageCacheKey = key + '::' + page;
       const cachedPage = state.pageCache.get(pageCacheKey);
       const previous = state.pageCache.get(key + '::' + (page - 1));
       const request = { key: key };
+      const startedAt = Date.now();
       const isCurrent = function() {
         return adminStudentServerState === state && state.pending === request &&
           firebaseUser?.uid === uid && studentDataSessionVersion === session && canUseAdminTabOperation('admin-students') &&
@@ -20188,13 +20571,17 @@
       };
       state.pending = request;
       const tbody = getElement('adminStudentTableBody');
-      if (tbody) tbody.innerHTML = '<tr><td colspan="15">กำลังโหลดรายชื่อนักเรียน...</td></tr>';
+      const stamp = getElement('adminStudentFreshness');
+      const keep = sameFilter && state.page === page;
+      if (stamp) stamp.textContent = keep ? 'กำลังอัปเดต · ข้อมูลเดิม ' + new Date(state.view.cachedAt).toLocaleTimeString('th-TH') : '';
+      if (tbody && !keep) tbody.innerHTML = '<tr><td colspan="15" class="loading-preview">กำลังโหลดรายชื่อนักเรียน...</td></tr>';
       const pagination = getElement('adminStudentsPagination');
-      if (pagination) pagination.innerHTML = '';
+      if (pagination && !keep) pagination.innerHTML = '';
       try {
         let view = cachedPage;
-        if (!view || (page === 1 && Date.now() - view.cachedAt >= STAFF_PAGE_CACHE_MS)) {
-          const data = await readAdminStudentMatches(filter, previous?.cursor, isCurrent);
+        if (view && typeof trackRead === 'function' && Date.now() - view.cachedAt < STAFF_PAGE_CACHE_MS) trackRead('admin-students', null);
+        if (!view || (!firestoreQuotaBlocked && Date.now() - view.cachedAt >= STAFF_PAGE_CACHE_MS)) {
+          const data = await readAdminStudentMatches(filter, previous?.cursor, isCurrent, false, state.batches);
           if (!data || !isCurrent()) return false;
           const loadedStudents = data.students;
           if (loadedStudents.length === 0 && !data.hasMore && page > 1 && previous) {
@@ -20219,13 +20606,16 @@
         state.key = key;
         state.page = page;
         state.view = view;
+        if (stamp) stamp.textContent = 'อัปเดต ' + new Date(view.cachedAt).toLocaleTimeString('th-TH');
+        if (typeof recordClientLoadTiming === 'function') recordClientLoadTiming('staff.tab.admin-students', startedAt, true);
         if (isStaffTabVisible('admin-students')) renderAdminStudents();
         return true;
       } catch (error) {
         if (!isCurrent()) return false;
         markFirestoreQuotaExceeded(error);
         console.warn('student server search failed:', error);
-        if (tbody) tbody.innerHTML = '<tr><td colspan="15">โหลดรายชื่อไม่สำเร็จ กรุณากดโหลดรายชื่อใหม่</td></tr>';
+        if (keep && stamp) stamp.textContent = 'โหลดไม่สำเร็จ · ข้อมูลเดิม ' + new Date(state.view.cachedAt).toLocaleTimeString('th-TH');
+        else if (tbody) tbody.innerHTML = '<tr><td colspan="15">โหลดรายชื่อไม่สำเร็จ กรุณากดโหลดรายชื่อใหม่</td></tr>';
         return false;
       } finally {
         if (state.pending === request) state.pending = null;
@@ -20236,9 +20626,23 @@
       const state = adminStudentServerState;
       state.pending = null;
       state.pageCache.clear();
+      state.batches?.clear();
       adminCourseRosterCache.clear();
       state.view = null;
       if (isStaffTabVisible('admin-students')) scheduleAdminStudentServerLoad();
+    }
+
+    function handleAdminStudentSearchKey(event) {
+      if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
+      event.preventDefault();
+      submitAdminStudentSearch();
+    }
+
+    function submitAdminStudentSearch() {
+      clearTimeout(adminStudentServerLoadTimer);
+      adminStudentServerLoadTimer = null;
+      if (isQuotaOptimizedLoadingEnabled()) loadAdminStudentServerPage(0);
+      else renderAdminStudents();
     }
 
     function scheduleAdminStudentServerLoad() {
@@ -20246,7 +20650,7 @@
       adminStudentServerLoadTimer = setTimeout(function() {
         adminStudentServerLoadTimer = null;
         loadAdminStudentServerPage(0);
-      }, 250);
+      }, adminStudentServerState.view || getElement('studentSearchKeyword')?.value ? 800 : 0);
     }
 
     function getAdminStudentViewRecords() {
@@ -20264,7 +20668,7 @@
       if (isQuotaOptimizedLoadingEnabled()) {
         const key = getAdminStudentServerFilterKey();
         if (!adminStudentServerState.view || adminStudentServerState.key !== key) {
-          tbody.innerHTML = '<tr><td colspan="15">กำลังโหลดรายชื่อนักเรียน...</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="15" class="loading-preview">กำลังโหลดรายชื่อนักเรียน...</td></tr>';
           getElement('adminStudentsPagination').innerHTML = '';
           scheduleAdminStudentServerLoad();
           return;
@@ -20958,7 +21362,7 @@
       adminCourseEnrollmentLoadTimer = setTimeout(function() {
         adminCourseEnrollmentLoadTimer = null;
         loadAdminCourseEnrollmentStudents();
-      }, 250);
+      }, 800);
     }
 
     function renderAdminCourseEnrollmentSection() {
@@ -30182,12 +30586,25 @@
       openGiveRewardDirectBubble(student);
     }
 
+    function teacherRosterRewardReady(student) {
+      if (!isQuotaOptimizedLoadingEnabled()) return true;
+      const state = teacherRosterState;
+      if (firestoreQuotaBlocked || !state?.records || state.uid !== firebaseUser?.uid || state.version !== studentDataSessionVersion ||
+          state.scope !== getElement('teacherRosterCourse')?.value || state.failed || state.loading ||
+          (state.scope !== 'all' && !state.records.some(row => getStudentRecordDocId(row) === getStudentRecordDocId(student)))) {
+        alert('กรุณาโหลดรายชื่อและข้อมูลรางวัลให้ครบก่อนทำรายการ');
+        return false;
+      }
+      return true;
+    }
+
     async function openTeacherGiveExpBubble(studentId) {
       if (!requireStaffTabData('teacher-students')) return;
       const student = students.find(function(item) {
         return String(item.id || item.firebaseDocId || '') === String(studentId || '');
       });
       if (!student) { alert('ไม่พบนักเรียน'); return; }
+      if (!teacherRosterRewardReady(student)) return;
       if (!canTeacherManageStudentReward(student)) {
         alert('บัญชีครูนี้ไม่มีสิทธิ์ให้รางวัลนักเรียนคนนี้');
         return;
@@ -30206,6 +30623,7 @@
         return String(item.id || item.firebaseDocId || '') === String(studentId || '');
       });
       if (!student) { alert('ไม่พบนักเรียน'); return; }
+      if (!teacherRosterRewardReady(student)) return;
       if (!canTeacherManageStudentReward(student)) {
         alert('บัญชีครูนี้ไม่มีสิทธิ์ให้รางวัลนักเรียนคนนี้');
         return;
@@ -37733,6 +38151,7 @@
         let query = db.collection('payments').orderBy(firebase.firestore.FieldPath.documentId());
         if (options?.cursor) query = query.startAfter(options.cursor);
         const snapshot = await query.limit(40).get({ source: 'server' });
+        if (isCurrent() && typeof trackRead === 'function') trackRead('admin-payment', snapshot);
         records = firebaseSnapshotItems(snapshot);
         page = { cursor: snapshot.docs[snapshot.docs.length - 1] || null, hasMore: snapshot.docs.length === 40 };
         rounds = [];
@@ -37769,7 +38188,7 @@
         state.active = data;
         state.selected = month;
         const label = getElement('adminPaymentLoadStatus');
-        if (label) label.textContent = message;
+        if (label) label.textContent = [message, data?.loadedAt ? 'อัปเดต ' + new Date(data.loadedAt).toLocaleTimeString('th-TH') : ''].filter(Boolean).join(' · ');
         renderPaymentTable();
       };
       if (!month || month === 'pick-history') { show(null, 'เลือกเดือนเพื่อโหลดรายการชำระ'); return; }
@@ -37778,10 +38197,12 @@
       const cached = state.cache.get(month);
       if (more && (month !== 'ทั้งหมด' || !cached?.page?.hasMore)) return;
       if (!force && !more && cached && Date.now() - cached.loadedAt < 60000) {
+        if (typeof trackRead === 'function') trackRead('admin-payment', null);
         show(cached, cached.page ? (cached.page.hasMore ? 'แสดงเฉพาะรายการที่โหลดแล้ว กดโหลดเพิ่มหรือเปิดเดือนเพื่อจัดการ' : 'เปิดเดือนของรายการเพื่อจัดการ') : '');
         return;
       }
       if (firestoreQuotaBlocked) { show(cached || null, getFirestoreQuotaExceededMessage()); return; }
+      const startedAt = Date.now();
       if (!more) state.cache.delete(month);
       show(more ? cached : null, 'กำลังโหลดรายการชำระ…');
       const task = Promise.resolve().then(async function() {
@@ -37806,6 +38227,7 @@
           const current = getScopedPaymentReviewMonth();
           state.cache.delete(Array.from(state.cache.keys()).find(function(key) { return key !== current; }));
         }
+        if (typeof recordClientLoadTiming === 'function') recordClientLoadTiming('staff.tab.admin-payment', startedAt, true);
         if (getScopedPaymentReviewMonth() === month && isScopedPaymentReviewVisible()) renderScopedPaymentMonths();
         show(data, data.page ? (data.page.hasMore ? 'แสดงเฉพาะรายการที่โหลดแล้ว กดโหลดเพิ่มหรือเปิดเดือนเพื่อจัดการ' : 'เปิดเดือนของรายการเพื่อจัดการ') : '');
       }).catch(function(error) {
@@ -37850,6 +38272,7 @@
       const docId = String(local.firebaseDocId || local.id);
       const snapshot = await db.collection('payments').doc(docId).get({ source: 'server' });
       if (!context.isCurrent()) return null;
+      if (typeof trackRead === 'function') trackRead('admin-payment', snapshot);
       if (!snapshot.exists || snapshot.data().deleted === true) throw new Error('ไม่พบรายการชำระเงิน');
       return updatePaymentReviewRecord(context.entry, Object.assign({}, snapshot.data(), { firebaseDocId: snapshot.id }));
     }
@@ -40042,27 +40465,37 @@
       }).filter(function(row) { return row.deleted !== true; });
     }
 
-    async function readFirestoreFieldMatches(collectionName, filters, isCurrent) {
+    async function readFirestoreFieldMatches(collectionName, filters, isCurrent, page) {
       const terms = filters.flatMap(function(filter) {
         return filter.values.map(function(value) { return { field: filter.field, value: value }; });
       });
       const records = new Map();
+      const batches = [];
       for (let offset = 0; offset < terms.length; offset += 30) {
-        if (!isCurrent()) return [];
         const fields = new Map();
         terms.slice(offset, offset + 30).forEach(function(term) {
           if (!fields.has(term.field)) fields.set(term.field, []);
           fields.get(term.field).push(term.value);
         });
-        const rows = await readFirestoreAnyField(collectionName,
-          Array.from(fields, function(pair) { return { field: pair[0], values: pair[1] }; }));
-        rows.forEach(function(row) { records.set(row.firebaseDocId, row); });
+        batches.push(Array.from(fields, ([field, values]) => ({ field, values })));
+      }
+      const concurrency = page === 'teacher-students' ? 3 : 1;
+      for (let offset = 0; offset < batches.length; offset += concurrency) {
+        if (!isCurrent()) return [];
+        const results = await Promise.all(batches.slice(offset, offset + concurrency).map(function(batch) {
+          return readFirestoreAnyField(collectionName, batch);
+        }));
+        for (const rows of results) {
+          if (isCurrent() && typeof trackRead === 'function') trackRead(page || collectionName, rows.length);
+          rows.forEach(function(row) { records.set(row.firebaseDocId, row); });
+        }
       }
       return isCurrent() ? Array.from(records.values()) : [];
     }
 
     async function readTuitionNoticePayments(month, getMonth = getTuitionNoticeMonth, courseId) {
       const collection = db.collection('payments');
+      const page = typeof activeReadPage === 'function' ? activeReadPage() : null;
       const fields = ['month', 'paymentMonth', 'billingMonth'];
       if (month !== 'ทั้งหมด' && typeof firebaseUser !== 'undefined' && typeof firebaseUser?.getIdToken === 'function') {
         const alternatives = fields.map(function(field) { return { field: field, values: [month] }; });
@@ -40073,6 +40506,7 @@
           if (!courseId || error.code !== 'failed-precondition') throw error;
           records = await readFirestoreAnyField('payments', alternatives);
         }
+        if (page) trackRead(page, records.length);
         return records.filter(function(payment) {
           return getMonth(payment) === month && (!courseId || String(payment.courseId || '') === courseId);
         });
@@ -40507,6 +40941,7 @@
     });
 
     function openTuitionNoticeHistoricalMonth(value, target) {
+      if (!arguments.length) value = tuitionNoticeScope.selection.values().next().value;
       const selected = parseThaiMonthYearPickerValue(value);
       const options = getThaiCalendarMonthNames().map(function(name, index) {
         const month = String(index + 1).padStart(2, '0');
@@ -41513,13 +41948,15 @@
       return Array.from(keys);
     }
 
-    async function readReceiptQueryRows(queries, isCurrent) {
+    async function readReceiptQueryRows(queries, isCurrent, page) {
+      if (!page && typeof activeReadPage === 'function') page = activeReadPage();
       const records = new Map();
       for (let offset = 0; offset < queries.length; offset += 5) {
         if (!isCurrent()) return [];
         const snapshots = await Promise.all(queries.slice(offset, offset + 5).map(function(query) { return query.get({ source: 'server' }); }));
         if (!isCurrent()) return [];
         for (const snapshot of snapshots) {
+          if (typeof trackRead === 'function') trackRead(page, snapshot);
           for (const doc of snapshot.docs) {
             const record = Object.assign({}, doc.data(), { firebaseDocId: doc.id });
             if (record.deleted !== true) records.set(doc.id, record);
@@ -46652,6 +47089,9 @@
       original.isRescheduled = true;
       original.date = draft.date;
       original.sessionDate = draft.date;
+      original.monthKey = draft.date.slice(0, 7);
+      original.monthText = formatMonthTextFromKey(original.monthKey);
+      original.month = original.monthText;
       original.timeStart = draft.timeStart;
       original.timeEnd = draft.timeEnd;
       original.publishTime = draft.type === 'ondemand' ? draft.timeStart : original.publishTime;
@@ -46805,9 +47245,16 @@
       };
     }
 
-    function getStudentScheduleMonthOptions(sessions) {
+    function getStudentScheduleMonthOptions(sessions, selected) {
       const currentMonth = getLocalDateString().slice(0, 7);
-      return Array.from(new Set([currentMonth].concat((sessions || []).map(function(session) {
+      const choices = [currentMonth];
+      if (selected) {
+        const [year, month] = selected.split('-').map(Number);
+        for (let delta = -12; delta <= 12; delta++) {
+          choices.push(new Date(Date.UTC(year, month - 1 + delta, 1)).toISOString().slice(0, 7));
+        }
+      }
+      return Array.from(new Set(choices.concat((sessions || []).map(function(session) {
         return getMonthlySessionMonthKey(session);
       }).filter(Boolean)))).sort();
     }
@@ -46899,12 +47346,24 @@
       if (selectedMonth) select.value = selectedMonth;
     }
 
+    function selectStudentScheduleMonth(month) {
+      if (month !== 'all' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+      studentScheduleMonth = month;
+      requestStudentCourseResource('schedule').then(function() {
+        if (isCurrentStudentSession() && studentScheduleMonth === month) renderStudentMonthlyPlanSummary();
+      });
+    }
+
     function syncStudentScheduleMonthFilter(source) {
       const desktopSelect = getElement('studentMonthlyPlanMonthFilter');
       const mobileSelect = getElement('studentMobileMonthlyPlanMonthFilter');
       const sourceSelect = source === 'mobile' ? mobileSelect : desktopSelect;
       const targetSelect = source === 'mobile' ? desktopSelect : mobileSelect;
       if (sourceSelect && targetSelect) targetSelect.value = sourceSelect.value;
+      if (isCurrentStudentSession() && isQuotaOptimizedLoadingEnabled() && studentScheduleMonth !== 'all') {
+        selectStudentScheduleMonth(sourceSelect?.value);
+        return;
+      }
       renderStudentMonthlyPlanSummary();
     }
 
@@ -47030,9 +47489,15 @@
         return;
       }
 
+      const scheduleState = isCurrentStudentSession() ? getStudentCourseResource('schedule') : null;
+      const monthly = isCurrentStudentSession() && isQuotaOptimizedLoadingEnabled() && studentScheduleMonth !== 'all';
+      const switchMode = !isCurrentStudentSession() || !isQuotaOptimizedLoadingEnabled() ? '' :
+        '<button class="btn btn-dark" type="button" onclick="selectStudentScheduleMonth(\'' +
+        (monthly ? 'all' : getLocalDateString().slice(0, 7)) + '\')">' +
+        (monthly ? 'ดูทุกเดือนรวมข้อมูลเก่า' : 'กลับเดือนนี้') + '</button>';
       if (isCurrentStudentSession()) {
-        const state = getStudentCourseResource('schedule');
-        const ready = state?.status === 'ready';
+        const state = scheduleState;
+        const ready = !!state?.data;
         if (monthSelect) monthSelect.disabled = !ready;
         if (mobileMonthSelect) mobileMonthSelect.disabled = !ready;
         if (!ready) {
@@ -47043,8 +47508,8 @@
           const status = state?.status;
           const action = '<button class="btn btn-blue" type="button" onclick="requestStudentCourseResource(\'schedule\')">' +
             (status === 'error' ? 'ลองใหม่' : 'ดูตารางเรียน') + '</button>';
-          const prompt = status === 'loading' ? '<p role="status">กำลังโหลดตารางเรียน...</p>' :
-            (status === 'error' ? '<p role="status">โหลดตารางเรียนไม่สำเร็จ</p>' : '') + action;
+          const prompt = status === 'loading' ? '<p role="status" class="loading-preview">กำลังโหลดตารางเรียน...</p>' :
+            (status === 'error' ? '<p role="status">โหลดตารางเรียนไม่สำเร็จ</p>' : '') + action + switchMode;
           renderStudentNextClass(status === 'loading' ? 'กำลังโหลดตารางเรียน…' :
             status === 'error' ? 'โหลดตารางเรียนไม่สำเร็จ' : 'โหลดตารางของคอร์สนี้เพื่อดูคาบถัดไป',
             null, status === 'loading' ? '' : action);
@@ -47054,11 +47519,12 @@
         }
       }
       const sessions = getStudentMonthlyPlanSessionsForCalendar(selectedCourse);
-      renderStudentNextClass('', sessions);
-      const months = getStudentScheduleMonthOptions(sessions);
+      renderStudentNextClass(monthly ? 'ไม่พบคาบถัดไปในเดือนที่เลือก' : '', sessions, monthly ? switchMode : '');
+      const months = getStudentScheduleMonthOptions(sessions, monthly && (studentScheduleMonth || getLocalDateString().slice(0, 7)));
       const currentValue = (monthSelect && monthSelect.value) || (mobileMonthSelect && mobileMonthSelect.value) || '';
       const currentMonth = getLocalDateString().slice(0, 7);
-      const selectedMonth = months.includes(currentValue) ? currentValue : (months.includes(currentMonth) ? currentMonth : (months[0] || ''));
+      const selectedMonth = monthly ? studentScheduleMonth || currentMonth :
+        months.includes(currentValue) ? currentValue : (months.includes(currentMonth) ? currentMonth : (months[0] || ''));
       setStudentScheduleMonthSelect(monthSelect, months, selectedMonth);
       setStudentScheduleMonthSelect(mobileMonthSelect, months, selectedMonth);
       const metaText = [
@@ -47076,7 +47542,11 @@
       });
       const reload = isCurrentStudentSession() ?
         '<button class="btn btn-dark" type="button" onclick="requestStudentCourseResource(\'schedule\', true)">โหลดตารางใหม่</button>' : '';
-      const calendarHtml = renderStudentScheduleCalendar(effectiveStudentMonth, monthSessions) + reload;
+      const freshness = scheduleState?.loadedAt ? '<p role="status" class="mini-muted">' +
+        (scheduleState.status === 'error' ? 'โหลดไม่สำเร็จ · ข้อมูลเดิม ' : scheduleState.pending ? 'กำลังอัปเดต · ข้อมูลเดิม ' : 'อัปเดต ') +
+        new Date(scheduleState.loadedAt).toLocaleTimeString('th-TH') + '</p>' : '';
+      const calendarHtml = freshness + renderStudentScheduleCalendar(effectiveStudentMonth, monthSessions) +
+        '<div class="test-actions">' + reload + switchMode + '</div>';
       if (box) box.innerHTML = calendarHtml;
       if (mobileBox) mobileBox.innerHTML = calendarHtml;
       if (mobileCard) mobileCard.classList.remove('hidden');
@@ -51007,7 +51477,12 @@
         .orderBy(order === 'all' ? firebase.firestore.FieldPath.documentId() : config.orderField, 'desc')
         .limit(pageSize);
       if (cursor) query = query.startAfter(cursor);
-      return query.get({ source: 'server' });
+      const startedAt = Date.now();
+      return query.get({ source: 'server' }).then(function(snapshot) {
+        if (typeof trackRead === 'function') trackRead(tabId, snapshot);
+        if (typeof recordClientLoadTiming === 'function') recordClientLoadTiming('staff.tab.' + tabId, startedAt, true);
+        return snapshot;
+      });
     }
 
     function staffPagedListRecord(doc) {
@@ -60072,7 +60547,21 @@
     // end ===== ID CARD EXPORT SYSTEM =====
     // ============================================================
 
+    function prepareLocalReadMonitors() {
+      const source = getElement('readMonitor');
+      if (!source) return;
+      for (const parent of [getElement('teacher-profile'), getElement('studentProfileResult')?.parentElement]) {
+        if (!parent || parent.querySelector('.read-monitor')) continue;
+        const details = source.cloneNode(true);
+        details.removeAttribute('id');
+        details.open = false;
+        details.querySelector('summary').textContent = 'ข้อมูลการโหลดบนอุปกรณ์นี้';
+        parent.appendChild(details);
+      }
+    }
+
     async function initPage() {
+      prepareLocalReadMonitors();
       const currentBEYear = new Date().getFullYear() + 543;
       if (getElement('memberYearBE')) getElement('memberYearBE').value = currentBEYear;
 

@@ -158,7 +158,8 @@ test('shop and linked wheel prizes share rewards and retain all owned redemption
     let field, value;
     return {
       where(key, operator, id) { field=key; value=id; query.where(key,operator,id); return this; },
-      async get() {
+      async get(options) {
+        assert.equal(options?.source, 'server', 'cached empty results must not hide owned cards');
         await query.get();
         const ids=field==='authUid' ? ['shared'] : value==='legacy-A' ? ['shared', ...Array.from({length:105},(_,i)=>'legacy-'+i)] : [];
         return {docs:ids.map(id=>({id,data:()=>({[field]:value})}))};
@@ -424,7 +425,7 @@ function setupStudentCourseResources(fixtures) {
   let load = async () => {};
   Object.assign(h.c, {
     currentStudent:{id:'student-doc', authUid:'A', memberId:'0001', grade:'ม.1', preferredLocation:'นครสวรรค์'},
-    firebaseReady:true,
+    firebaseReady:true, isQuotaOptimizedLoadingEnabled:()=>true, getLocalDateString:()=> '2026-12-25',
     getCurrentStudentCourse:()=>course,
     getSelectedStudentCourseEnrollment:()=>({courseId:course.id, courseName:course.name}),
     normalizeTextValue:value=>String(value||'').trim(),
@@ -436,16 +437,24 @@ function setupStudentCourseResources(fixtures) {
     firebaseSnapshotItems:snapshot=>snapshot.docs.filter(row=>!row.deleted),
     renderStudentMonthlyPlanSummary:()=>redraws.push(course.id),
     renderStudentLineGroupButton:()=>redraws.push(course.id),
-    db:{collection(name){return {where(field,op,value){return {async get(options){
-      queries.push({name,field,op,value,source:options.source});
-      await load(name);
-      return {docs:(fixtures[name]||[]).filter(row=>{
-        if(op==='==')return row[field]===value;
-        if(op==='in')return value.includes(row[field]);
-        if(op==='array-contains')return (row[field]||[]).includes(value);
-        return (row[field]||[]).some(key=>value.includes(key));
-      })};
-    }};}};}}
+    db:{collection(name){
+      function query(filters) {
+        return {
+          where(field,op,value){return query([...filters,{field,op,value}]);},
+          async get(options){
+            queries.push({name,...filters.at(-1),filters,source:options.source});
+            await load(name);
+            return {docs:(fixtures[name]||[]).filter(row=>filters.every(({field,op,value})=>{
+              if(op==='==')return row[field]===value;
+              if(op==='in')return value.includes(row[field]);
+              if(op==='array-contains')return (row[field]||[]).includes(value);
+              return (row[field]||[]).some(key=>value.includes(key));
+            }))};
+          }
+        };
+      }
+      return query([]);
+    }}
   });
   vm.runInContext(html.slice(html.indexOf('    function getStudentCourseResourceScope('),html.indexOf('    async function loadStudentDataOnly(')),h.c);
   vm.runInContext(html.slice(html.indexOf('    function getStudentScheduleSessionGrade('),html.indexOf('    function getStudentHolidayCalendarContext(')),h.c);
@@ -454,7 +463,29 @@ function setupStudentCourseResources(fixtures) {
   return {...h,queries,redraws,setCourse(value){course=value;},setLoad(value){load=value;}};
 }
 
-test('student schedule loads the selected course, keeps old date formats and caches separate courses',async()=>{
+test('student schedule scopes every query by month, reuses results and preserves a failed refresh',async()=>{
+  const h=setupStudentCourseResources({monthlyPlanSessions:[
+    {id:'dec',monthKey:'2026-12',courseId:'A-course'},
+    {id:'jan',monthKey:'2027-01',courseId:'A-course'},
+    {id:'legacy',sessionDate:'2025-11-20',courseId:'A-course'}
+  ]});
+  await h.c.requestStudentCourseResource('schedule');
+  assert.deepEqual(Array.from(h.c.getStudentCourseResource('schedule').data,r=>r.id),['dec']);
+  assert.ok(h.queries.every(q=>q.filters.some(f=>f.field==='monthKey'&&f.value==='2026-12')));
+  vm.runInContext("studentScheduleMonth='2027-01'",h.c);
+  await h.c.requestStudentCourseResource('schedule');
+  assert.deepEqual(Array.from(h.c.getStudentCourseResource('schedule').data,r=>r.id),['jan']);
+  const n=h.queries.length;
+  vm.runInContext("studentScheduleMonth='2026-12'",h.c);
+  await h.c.requestStudentCourseResource('schedule');
+  assert.equal(h.queries.length,n);
+  h.setLoad(async()=>{throw Error('offline')});
+  assert.equal(await h.c.requestStudentCourseResource('schedule',true),false);
+  assert.equal(h.c.getStudentCourseResource('schedule').status,'error');
+  assert.equal(h.c.getStudentCourseResource('schedule').data[0].id,'dec');
+});
+
+test('explicit all-month schedule keeps old date formats and caches separate courses',async()=>{
   const h=setupStudentCourseResources({monthlyPlanSessions:[
     {id:'old-date',courseId:'legacy-A',sessionDate:'2024-03-12',status:'confirmed',center:'พิษณุโลก',courseGrade:'ม.2'},
     {id:'duplicate',courseId:'A-course',courseName:'วิทย์',combinedCourseIds:['A-course'],status:'confirmed'},
@@ -465,6 +496,7 @@ test('student schedule loads the selected course, keeps old date formats and cac
     {id:'other-private',type:'oneOnOne',studentAuthUid:'B',courseId:'A-course',status:'confirmed'},
     {id:'other-course',courseId:'B-course',name:'คณิต',status:'confirmed'}
   ]});
+  vm.runInContext("studentScheduleMonth='all'",h.c);
   assert.equal(h.c.getStudentCourseResource('schedule'),undefined);
   assert.deepEqual(h.queries,[]);
   const both = await Promise.all([h.c.requestStudentCourseResource('schedule'),h.c.requestStudentCourseResource('schedule',true)]);
@@ -501,7 +533,7 @@ test('LINE reads only the course grade and chooses the matching center before th
   assert.equal(await h.c.requestStudentCourseResource('line'),true);
   assert.equal(h.c.getStudentLineGroupForCourse().id,'matching-legacy');
   assert.equal(await h.c.requestStudentCourseResource('line'),true);
-  assert.deepEqual(h.queries,[{name:'lineGroups',field:'grade',op:'==',value:'ม.2',source:'server'}]);
+  assert.deepEqual(h.queries.map(({filters,...q})=>q),[{name:'lineGroups',field:'grade',op:'==',value:'ม.2',source:'server'}]);
   h.setCourse({id:'another',grade:'ม.2',location:'กำแพงเพชร'});
   assert.equal(await h.c.requestStudentCourseResource('line'),true);
   assert.equal(h.c.getStudentLineGroupForCourse().id,'fallback');

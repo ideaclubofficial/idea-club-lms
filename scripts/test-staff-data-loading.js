@@ -238,7 +238,19 @@ test('opening payment rounds loads prices and the complete course catalog withou
  assert.ok(!reads.some(read=>['students','courseEnrollments','payments','receipts','paymentBundles'].includes(read.name)));
 });
 
-test('teacher roster loads saved profession, EXP, coins and reward history before rendering',async()=>{
+function prepareRoster(h,student) {
+ h.roots.teacherRosterCourse={value:'math'};
+ h.roots.teacherRosterStatus={};
+ Object.assign(h.c,{teacherStudentsCurrentPage:1,renderTeacherStudents(){},getTeacherVisibleCourses:()=>[{id:'math'}],
+   readScopedCourseRoster:async()=>({students:[student],enrollments:[]}),isStudentInTeacherCourseList:()=>true,
+   mergeStudentEntityRecords:rows=>h.c.students.splice(0,h.c.students.length,...rows),
+   isStudentVisibleToTeacher:()=>true,markFirestoreQuotaExceeded(){},alert(){},getStudentRecordDocId:s=>s.id,
+   getStudentGamificationProfileId:s=>'gamification-'+s.id});
+ vm.runInContext('let teacherRosterState=null;',h.c);
+ for(const name of ['loadTeacherRoster','getStudentRedemptionIdentitySet','teacherRosterRewardReady'])vm.runInContext(source(name),h.c);
+}
+
+test('teacher roster defers saved profession, EXP, coins and rewards until course selection',async()=>{
  const h=setup();h.c.isQuotaOptimizedLoadingEnabled=()=>true;
  const student={id:'primary-child',authUid:'child-auth',memberId:'0099'};
  const saved={id:'saved-profile',studentId:student.id,authUid:student.authUid,profession:'mage',level:7,exp:321,coins:654};
@@ -248,13 +260,19 @@ test('teacher roster loads saved profession, EXP, coins and reward history befor
  h.c.normalizeEquippedAvatarItems=v=>v||{};
  h.c.DEFAULT_GAMIFICATION_PROFESSION_ID='IDEA Explorer';
  for(const name of ['normalizeStudentGamificationProfile','findStudentGamificationProfile','getStudentGamificationProfile'])vm.runInContext(source(name),h.c);
- h.c.getFirebaseCollection=async(name,deleted,status,options)=>{
-  h.reads.push(name);
-  if(name==='students')return [student];
-  if(name==='studentGamificationProfiles')return [saved];
-  return [];
+ prepareRoster(h,student);
+ h.c.readFirestoreFieldMatches=async(name,filters)=>{
+   h.reads.push(name);
+   assert.ok(filters.some(f=>f.field==='authUid'&&f.values.includes('child-auth')));
+   return name==='studentGamificationProfiles'?[saved]:[{id:'pending',studentId:student.id}];
  };
  await h.c.requestStaffTabData('teacher-students');
+ assert.deepEqual(h.reads.sort(),['courses','settings']);
+ await h.c.loadTeacherRoster();
+ assert.equal(h.c.teacherRosterRewardReady(student),true);
+ assert.equal(h.c.gamificationRedemptions[0].id,'pending');
+ await h.c.loadTeacherRoster();
+ assert.equal(h.reads.filter(name=>name==='studentGamificationProfiles').length,1);
  const profile=h.c.getStudentGamificationProfile(student);
  assert.equal(profile.profession,'mage');assert.equal(profile.level,7);
  assert.equal(profile.exp,321);assert.equal(profile.coins,654);
@@ -262,26 +280,49 @@ test('teacher roster loads saved profession, EXP, coins and reward history befor
  for(const name of ['studentPersonalQuests','studentGamificationEvents','specialVoucherActivities'])assert.ok(!h.reads.includes(name),name);
 });
 
-test('missing progress data blocks teacher rendering and reward actions until retry succeeds',async()=>{
+test('missing progress blocks reward actions and cannot publish partial data until a retry succeeds',async()=>{
  const h=setup();h.c.isQuotaOptimizedLoadingEnabled=()=>true;
- const read=h.c.getFirebaseCollection;
- h.c.getFirebaseCollection=async(name,deleted,status,options)=>{
-  if(name==='studentGamificationProfiles'){status.failed=true;return [];}
-  return read(name,deleted,status,options);
+ const student={id:'child'};
+ prepareRoster(h,student);
+ await h.c.requestStaffTabData('teacher-students');
+ h.c.readFirestoreFieldMatches=async name=>{
+  if(name==='studentGamificationProfiles')throw Error('offline');
+  return [{id:'partial'}];
  };
- assert.equal(await h.c.requestStaffTabData('teacher-students'),false);
- assert.equal(h.renders.length,0);
+ await h.c.loadTeacherRoster();
+ assert.equal(h.c.gamificationRedemptions.length,0);
+ assert.equal(h.c.teacherRosterRewardReady(student),false);
  let opened=0;
- h.c.students.push({id:'child'});h.c.canTeacherManageStudentReward=()=>true;
+ h.c.canTeacherManageStudentReward=()=>true;
  h.c.openGiveExpBubbleForStudent=()=>opened++;
  h.c.openGiveRewardDirectBubble=()=>opened++;
  for(const name of ['openTeacherGiveExpBubble','openTeacherGiveRewardDirectBubble'])vm.runInContext(source(name),h.c);
- h.c.openTeacherGiveExpBubble('child');h.c.openTeacherGiveRewardDirectBubble('child');
+ await h.c.openTeacherGiveExpBubble('child');h.c.openTeacherGiveRewardDirectBubble('child');
  assert.equal(opened,0);
- await h.c.requestStaffTabData('teacher-students');
- h.c.getFirebaseCollection=read;
- assert.equal(await h.c.requestStaffTabData('teacher-students'),true);
- assert.deepEqual(h.renders,['teacher-students']);
+ h.c.readFirestoreFieldMatches=async name=>name==='studentGamificationProfiles'?[{studentId:'child',id:'profile'}]:[];
+ await h.c.loadTeacherRoster(true);
+ h.c.openTeacherGiveRewardDirectBubble('child');
+ assert.equal(opened,1);
+});
+
+test('attendance switches dates without accepting a late response from the previous date',async()=>{
+ const h=setup(),first=deferred(),read=h.c.getFirebaseCollection,dates=[];
+ h.c.isQuotaOptimizedLoadingEnabled=()=>true;
+ h.c.getFirebaseCollection=async(name,del,status,options)=>{
+   if(name!=='attendanceHistory')return read(name,del,status,options);
+   dates.push(options.attendanceDate);
+   assert.equal(options.source,'server');
+   return dates.length===1?first.promise:[{id:'new'}];
+ };
+ const old=h.c.ensureStaffCollections(['attendanceHistory']);
+ h.c.getPickupDateValue=()=> '2026-11-10';
+ await h.c.ensureStaffCollections(['attendanceHistory']);
+ first.resolve([{id:'old'}]);await old;
+ await h.c.ensureStaffCollections(['attendanceHistory']);
+ assert.deepEqual(dates,['2026-11-09','2026-11-10']);
+ assert.equal(h.c.pickupHistory[0].id,'new');
+ h.c.getPickupDateValue=()=> '2026-11-11';
+ assert.equal(h.c.isStaffCollectionReady('attendanceHistory'),false);
 });
 
 test('teacher loads Quest for the selected student only and reuses the complete legacy-aware cache',async()=>{

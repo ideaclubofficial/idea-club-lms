@@ -147,7 +147,7 @@ test('default student pagination advances by the same 20 records that are displa
     loadCourseEnrollmentsForStudentPage: async () => [], mergeStudentEntityRecords() {}, mergeCourseEnrollmentEntityRecords() {},
     getStudentEntityKey: s => s.firebaseDocId, getCourseEnrollmentEntityKey: e => e.id,
     rebuildStudentLookupMap() {}, renderAdminStudents() {}, markFirestoreQuotaExceeded() {}, console,
-    adminStudentPerPage: 20, adminStudentCurrentPage: 1,
+    adminStudentPerPage: 20, adminStudentCurrentPage: 1, adminStudentServerLoadTimer:null, clearTimeout,
     adminStudentServerState: { key: '', page: 1, view: null, pending: null, pageCache: new Map() }
   };
   vm.createContext(c); vm.runInContext(html.slice(sourceStart, sourceEnd), c);
@@ -158,4 +158,30 @@ test('default student pagination advances by the same 20 records that are displa
   }
   assert.deepEqual(seen, docs.map(d => d.id));
   assert.equal(c.adminStudentServerState.view.hasMore, false);
+});
+
+test('student search handles Enter once, cancels debounce and respects IME composition', () => {
+  const input = html.match(/<input id="studentSearchKeyword"[^>]*>/)[0];
+  const handler = input.match(/onkeydown="([^"]+)"/)[1];
+  const source = html.slice(html.indexOf('    function handleAdminStudentSearchKey('),
+    html.indexOf('    function scheduleAdminStudentServerLoad('));
+  let loads = 0, prevented = 0;
+  const context = vm.createContext({
+    adminStudentServerLoadTimer: 123,
+    clearTimeout(timer) { assert.equal(timer, 123); },
+    isQuotaOptimizedLoadingEnabled: () => true,
+    loadAdminStudentServerPage(direction) { assert.equal(direction, 0); loads++; }
+  });
+  vm.runInContext(source, context);
+  const press = vm.runInContext('(event) => { ' + handler + ' }', context);
+  const enter = { key: 'Enter', preventDefault() { prevented++; } };
+  press({ ...enter, key: 'a' });
+  press({ ...enter, isComposing: true });
+  press({ ...enter, repeat: true });
+  assert.equal(loads, 0);
+  assert.equal(context.adminStudentServerLoadTimer, 123);
+  press(enter);
+  assert.equal(prevented, 1);
+  assert.equal(loads, 1);
+  assert.equal(context.adminStudentServerLoadTimer, null);
 });

@@ -25,7 +25,7 @@ function setup() {
       }
     };
   }
-  const c = { firebaseReady: true, firebaseUser: { uid: 'A' }, db: { collection: query },
+  const c = { getElement:()=>null, firebaseReady: true, firebaseUserProfile: { linkedStudentId: 'doc-A' }, firebaseUser: { uid: 'A' }, db: { collection: query },
     studentDataSessionVersion: 0, studentRealtimeSession: null, studentRealtimeRefreshTimer: null,
     adminRealtimeSession: null, adminPaymentDataRefreshTimer: null, prizeWheelSpinning: false,
     adminPendingPaymentRecords: [], adminDashboardQuotaSummary: null,
@@ -42,7 +42,7 @@ function setup() {
   for (const name of ['courses','courseEnrollments','payments','receipts','paymentBundles','paymentMonths','studentGamificationProfiles','studentGamificationEvents','studentPersonalQuests','gamificationRedemptions','prizeWheelSpins']) c[name] = [];
   for (const name of ['refreshStudentPaymentMonthSelect','updateStudentSelectedPaymentMonth','renderStudentReceipts','renderStudentMobilePayment','renderStudentGamificationPanel','updateStudentCourseDisplay']) c[name] = () => renders.push(name);
   vm.createContext(c);
-  for (const name of ['createRealtimeCollectionGroup','stopStudentPaymentListeners','stopAdminPaymentDataListeners','startAdminPaymentDataListeners','startStudentPaymentListeners','scheduleStudentRealtimeRefresh','waitForRealtimeCollection','studentCollectionUsesAuthUidOnly','buildStudentOwnedQuerySpecs']) vm.runInContext(source(name), c);
+  for (const name of ['getStudentGamificationLinkedIds','createRealtimeCollectionGroup','stopStudentPaymentListeners','stopAdminPaymentDataListeners','startAdminPaymentDataListeners','startStudentPaymentListeners','scheduleStudentRealtimeRefresh','waitForRealtimeCollection','studentCollectionUsesAuthUidOnly','buildStudentOwnedQuerySpecs']) vm.runInContext(source(name), c);
   function emit(sub, data, changes, metadata = {}) {
     const docs = data.map(row => ({ id: row.id, data: () => ({ ...row }) }));
     sub.next({ docs, metadata, docChanges: () => changes || docs.map(doc => ({ type: 'added', doc })) });

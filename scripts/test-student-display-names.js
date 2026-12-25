@@ -100,7 +100,9 @@ test('partial cached profiles are refreshed and each supported historical identi
   assert.equal(c.students[0].nickname, 'ต้น');
   assert.ok(reads.some(r => r.field === '__name__'));
   assert.ok(reads.some(r => r.field === 'authUid'));
-  assert.ok(reads.some(r => r.field === 'memberId'));
+  assert.ok(!reads.some(r => r.field === 'memberId'));
+  await c.loadStudentDisplayRecords([{ studentId: 'unresolved' }]);
+  assert.ok(reads.some(r => r.field === 'memberId' && r.values.includes('unresolved')));
 });
 
 test('failed lookups retry, while student sessions and quota blocks trigger no staff reads', async () => {
